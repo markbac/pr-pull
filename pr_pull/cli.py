@@ -26,7 +26,8 @@ from datetime import datetime
 from pathlib import Path
 
 from . import __date__, __version__, update
-from .analysis import DEFAULT_ARTIFACT_RE, info
+from .analysis import AnalysisConfigError, info, make_analysis_opts
+from .analysis_config import load_config_file
 from .config import add_repo, load_repos, repo_url_for
 from .insight import with_local
 from .post import post_main
@@ -72,14 +73,18 @@ def main():
                     help="pip install the optional analysers (lizard, flawfinder) for the current user")
     ap.add_argument("--version", action="version",
                     version=f"pr_pull {__version__} ({__date__})")
+    ap.add_argument("--analysis-config", metavar="FILE",
+                    help="JSON config file for static analysis (default: .pr_pull.json in repo "
+                         "or settings folder)")
     ap.add_argument("--analysis-step", metavar="REGEX",
-                    help="only build warnings from pipeline steps whose name matches")
-    ap.add_argument("--analysis-artifact", metavar="REGEX", default=DEFAULT_ARTIFACT_RE,
-                    help="download build artifacts whose name matches (default: "
-                         "analysis/lint/sarif/cppcheck/misra... names)")
+                    help="only build warnings from pipeline steps whose name matches "
+                         "(overrides config file)")
+    ap.add_argument("--analysis-artifact", metavar="REGEX", default=None,
+                    help="download build artifacts whose name matches (overrides config file; "
+                         "default: analysis/lint/sarif/cppcheck/misra... names)")
     ap.add_argument("--analysis-info", action="store_true",
-                    help="list what the PR's pipeline runs publish (steps with warnings, "
-                         "artifacts), then exit")
+                    help="show the active analysis config and what the PR's pipeline runs publish, "
+                         "then exit")
     ap.add_argument("--html", action="store_true",
                     help="also write review.html, an offline viewer for diffs between "
                          "versions with comments in place (implies --versions)")
@@ -133,17 +138,24 @@ def main():
     provider, pr_id = open_provider(args.pr, base, api_version=args.api_version,
                                     force_new_pat=args.set_pat)
 
-    if args.analysis_info:
-        info(provider, provider.get_pr(pr_id), pr_id, provider.list_iterations(pr_id))
-        return
-
-    analysis = None
-    if not args.no_analysis:
+    step_re = artifact_re = None
+    if not args.no_analysis or args.analysis_info:
         try:
-            analysis = {"step": re.compile(args.analysis_step) if args.analysis_step else None,
-                        "artifact": re.compile(args.analysis_artifact), "cache": {}}
-        except re.error as e:
-            ap.error(f"bad regular expression: {e}")
+            if args.analysis_config:
+                load_config_file(args.analysis_config)
+            step_re = re.compile(args.analysis_step) if args.analysis_step else None
+            artifact_re = re.compile(args.analysis_artifact) if args.analysis_artifact else None
+        except (AnalysisConfigError, re.error) as e:
+            ap.error(str(e))
+
+    analysis = None if args.no_analysis else make_analysis_opts(
+        config_path=args.analysis_config, step=step_re, artifact=artifact_re)
+
+    if args.analysis_info:
+        info_opts = analysis or make_analysis_opts(
+            config_path=args.analysis_config, step=step_re, artifact=artifact_re)
+        info(provider, provider.get_pr(pr_id), pr_id, provider.list_iterations(pr_id), info_opts)
+        return
 
     out = Path(args.out or f"pr-{pr_id}")
     if args.keep_history:

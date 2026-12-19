@@ -36,7 +36,7 @@ by your Windows profile permissions only, so use a short-lived, narrowly scoped 
 ## Layout
 
 - `pr_pull.py`, `pr_pull.ps1`: launchers
-- `pr_pull/`: the package (`providers`, `config`, `pull`, `analysis`, `insight`, `post`, `server`, `viewer`)
+- `pr_pull/`: the package (`providers`, `config`, `pull`, `analysis`, `analysis_config`, `insight`, `post`, `server`, `viewer`)
 - `pr_pull/viewer/`: page template, stylesheet and numbered JavaScript parts, assembled into one page
 - `tests/`: unit and end-to-end tests against a fake Azure DevOps server
 
@@ -94,6 +94,59 @@ Alongside the built-in checks, the tool runs these on the latest version of the 
 `pr_pull.ps1` installs lizard and flawfinder for the current user the first time it runs (`pip install --user`), and carries on without them if that fails. Set `PR_PULL_NO_INSTALL=1` (or `ADO_PR_PULL_NO_INSTALL=1`) to stop it trying. From Python, `python pr_pull.py --install-tools` does the same.
 
 Their findings appear on the Analysis page under their own tool names, with the same Category, Severity and "new in this PR" filters as the pipeline results.
+
+## Static analysis config (`.pr_pull.json`)
+
+When no config file exists, `pr_pull` reads warnings from every pipeline and step and downloads artifacts whose names match the built-in pattern (`analy|lint|sarif|static|cppcheck|tidy|misra|polyspace|codeql|scan|report`), detecting each file's format automatically.
+
+To control which pipelines, steps and artifacts are read, add a `.pr_pull.json` file. It is looked up in this order:
+
+1. `--analysis-config FILE` on the command line (invalid files fail immediately)
+2. `/.pr_pull.json` at the root of the reviewed repository on the **base/target commit** (never the PR head, so a PR cannot disable its own checks; a note is shown if the PR modifies it)
+3. `%APPDATA%\pr_pull\.pr_pull.json` (or `~/.config/pr_pull/.pr_pull.json`)
+4. Built-in defaults (also used as a fallback with a warning if a repo or settings `.pr_pull.json` has an error)
+
+`--analysis-step REGEX` and `--analysis-artifact REGEX` still work and override the corresponding settings from the file. Run `--analysis-info` to see the active config, where it was loaded from, and which pipelines and artifacts on the PR match.
+
+On GitLab, job logs read at most the last 4 MB (via HTTP `Range`) and only failed/warning jobs have their logs downloaded by default (set `"jobs"` in `.pr_pull.json` or pass `--analysis-step` to read passing job logs). Standard `artifacts:reports:codequality` reports are not exposed on GitLab's archive API, so list the report file under `artifacts:paths` in `.gitlab-ci.yml` as well if you want `pr_pull` to download it.
+
+Example `.pr_pull.json`:
+
+```json
+{
+  "ado": {
+    "pipelines": ["^CI$"],
+    "steps": ["Static analysis", "Compile"],
+    "artifacts": [
+      {"name": "StaticAnalysisResults", "parser": "auto"},
+      {"name": "cppcheck-.*", "parser": "cppcheck", "files": "\\.xml$"},
+      {"name": "cstat-.*", "parser": "cstat"},
+      {"name": "compiler-logs", "parser": "text"}
+    ]
+  },
+  "gitlab": {
+    "pipelines": null,
+    "jobs": ["lint", "cppcheck"],
+    "artifacts": [
+      {"name": "codequality.*", "parser": "auto"}
+    ]
+  },
+  "github": {
+    "workflows": ["CI"],
+    "jobs": ["build", "lint"],
+    "artifacts": [
+      {"name": "analysis-.*", "parser": "sarif"}
+    ]
+  }
+}
+```
+
+- Top-level keys are provider names: `ado`, `gitlab`, `github`. Missing sections fall back to built-in defaults.
+- `pipelines` (or `workflows` for GitHub) and `steps` (or `jobs`): `null` or omitted means all; a list of regular expressions keeps matching names; an empty list `[]` disables reading them.
+- `artifacts`: `null` or omitted uses the built-in artifact pattern; `[]` skips artifact downloads; otherwise a list of objects with:
+  - `name` (required): regular expression matching the artifact name
+  - `parser` (optional, default `"auto"`): one of `"auto"`, `"sarif"`, `"cppcheck"`, `"text"`, `"cstat"`, `"codequality"`
+  - `files` (optional): regular expression filtering file paths inside the artifact zip
 
 ## Pulling updates while you review (`--serve`)
 

@@ -11,6 +11,7 @@ import urllib.parse
 import urllib.request
 
 from .. import analysis as _analysis
+from ..analysis_config import matching_artifact_rules, matches_step
 from ..config import load_pat, obtain_pat, save_pat
 from ..progress import track
 from .base import (
@@ -452,10 +453,12 @@ class AdoProvider(Provider):
         body = self.api.raw(f"build/builds/{build_id}/timeline", root=True, missing_ok=True)
         return (json.loads(body).get("records") or []) if body else []
 
-    def _timeline_findings(self, build_id, step_re):
+    def _timeline_findings(self, build_id, cfg):
+        if cfg.get("steps") == []:
+            return []
         out = []
         for rec in self._timeline_records(build_id):
-            if step_re and not step_re.search(rec.get("name") or ""):
+            if not matches_step(cfg, rec.get("name") or ""):
                 continue
             for issue in rec.get("issues") or []:
                 sev = _analysis._sev(issue.get("type"))
@@ -477,11 +480,14 @@ class AdoProvider(Provider):
                 ))
         return out
 
-    def _artifact_findings(self, build_id, name_re, outdir):
+    def _artifact_findings(self, build_id, cfg, outdir):
+        if not cfg.get("artifacts"):
+            return []
         out, skipped = [], []
         arts = self.api.json(f"build/builds/{build_id}/artifacts", root=True)["value"]
         for art in arts:
-            if not name_re.search(art.get("name", "")):
+            rules = matching_artifact_rules(cfg, art.get("name", ""))
+            if not rules:
                 continue
             url = (art.get("resource") or {}).get("downloadUrl")
             if not url:
@@ -491,7 +497,8 @@ class AdoProvider(Provider):
             except PostError as e:
                 print(f"  artifact {art['name']}: skipped ({e})", file=sys.stderr)
                 continue
-            found, art_skipped = _analysis.extract_zip_findings(blob, build_id, art["name"], outdir)
+            found, art_skipped = _analysis.extract_zip_findings(
+                blob, build_id, art["name"], outdir, rules=rules)
             out += found
             skipped += art_skipped
         if skipped:
@@ -523,8 +530,9 @@ class AdoProvider(Provider):
         return found
 
     def build_findings(self, build_obj, opts, outdir):
-        return (self._timeline_findings(build_obj["id"], opts["step"])
-                + self._artifact_findings(build_obj["id"], opts["artifact"], outdir))
+        cfg = opts["config"] if "config" in opts else _analysis.resolve_config(opts, self)
+        return (self._timeline_findings(build_obj["id"], cfg)
+                + self._artifact_findings(build_obj["id"], cfg, outdir))
 
     def build_info(self, build_obj):
         steps = []

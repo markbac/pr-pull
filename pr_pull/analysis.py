@@ -7,10 +7,20 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 import zipfile
 
+from .analysis_config import (
+    AnalysisConfigError,
+    CONFIG_FILENAME,
+    DEFAULT_ARTIFACT_RE,
+    apply_cli_overrides,
+    default_config,
+    discover_config,
+    format_config,
+    matching_artifact_rules,
+    matches_pipeline,
+    parser_for_member,
+)
 from .versions import safe_dest
 
-# artifacts whose names match this are downloaded, unless --analysis-artifact says otherwise
-DEFAULT_ARTIFACT_RE = r"(?i)analy|lint|sarif|static|cppcheck|tidy|misra|polyspace|codeql|scan|report"
 MAX_ARTIFACT_BYTES = 100 << 20
 MAX_MEMBER_BYTES = 50 << 20
 MAX_MEMBERS = 5000
@@ -99,6 +109,42 @@ def parse_cppcheck_xml(text, src):
 
 
 CSTAT_SEV = {"high": "error", "medium": "warning", "low": "note"}
+CODEQUALITY_SEV = {"blocker": "error", "critical": "error", "major": "warning",
+                   "minor": "note", "info": "note"}
+
+
+def parse_codequality(doc, src):
+    """GitLab Code Quality (Code Climate) JSON array."""
+    out = []
+    if not isinstance(doc, list):
+        return out
+    for item in doc:
+        if not isinstance(item, dict):
+            continue
+        loc = item.get("location") or {}
+        path = loc.get("path") or ""
+        lines = loc.get("lines") or {}
+        pos = (loc.get("positions") or {}).get("begin") or {}
+        line = lines.get("begin") or pos.get("line")
+        col = pos.get("column")
+        if not path and not item.get("description"):
+            continue
+        out.append(finding(
+            raw=path,
+            line=int(line) if isinstance(line, int) or str(line or "").isdigit() else None,
+            col=int(col) if isinstance(col, int) or str(col or "").isdigit() else None,
+            sev=CODEQUALITY_SEV.get(str(item.get("severity", "")).lower(), "warning"),
+            rule=item.get("check_name") or "",
+            msg=item.get("description") or "",
+            src=src,
+            tool="Code Quality",
+        ))
+    return out
+
+
+def _is_codequality(doc):
+    return (isinstance(doc, list)
+            and any(isinstance(x, dict) and "location" in x and "description" in x for x in doc))
 
 
 def parse_cstat_diff(doc, src):
@@ -126,6 +172,8 @@ def parse_member(name, data, src):
             return None
         if isinstance(doc, dict) and "new_warnings" in doc:
             return parse_cstat_diff(doc, src)
+        if _is_codequality(doc):
+            return parse_codequality(doc, src)
         return parse_sarif(doc, src) if isinstance(doc, dict) and "runs" in doc else None
     if lower.endswith(".xml"):
         found = parse_cppcheck_xml(text, src)
@@ -135,7 +183,56 @@ def parse_member(name, data, src):
     return None
 
 
-def extract_zip_findings(blob, build_id, artifact_name, outdir):
+def parse_member_with(parser, name, data, src):
+    """Parse one artifact member using a named parser ('auto', 'sarif', 'cppcheck', 'text', 'cstat')."""
+    if parser == "auto":
+        return parse_member(name, data, src)
+    if b"\0" in data:
+        return None
+    text = data.decode("utf-8", "replace")
+    if parser == "text":
+        return parse_text(text, src)
+    if parser == "sarif":
+        try:
+            doc = json.loads(text)
+        except ValueError:
+            return None
+        return parse_sarif(doc, src) if isinstance(doc, dict) and "runs" in doc else None
+    if parser == "cstat":
+        try:
+            doc = json.loads(text)
+        except ValueError:
+            return None
+        if isinstance(doc, dict) and any(k in doc for k in ("new_warnings", "changed_warnings", "unchanged_warnings")):
+            return parse_cstat_diff(doc, src)
+        return None
+    if parser == "codequality":
+        try:
+            doc = json.loads(text)
+        except ValueError:
+            return None
+        if isinstance(doc, list) and (not doc or _is_codequality(doc)):
+            return parse_codequality(doc, src)
+        return None
+    if parser == "cppcheck":
+        if "<!DOCTYPE" in text or "<!ENTITY" in text:
+            return None
+        try:
+            root = ET.fromstring(text)
+        except ET.ParseError:
+            return None
+        if root.tag != "results":
+            return None
+        return parse_cppcheck_xml(text, src)
+    return None
+
+
+def _safe_segment(value, fallback):
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", str(value or "")).strip("._")
+    return cleaned or fallback
+
+
+def extract_zip_findings(blob, build_id, artifact_name, outdir, rules=None):
     """Unpack a zip artifact, save its members under outdir, and parse any recognised reports."""
     out, skipped = [], []
     try:
@@ -143,15 +240,30 @@ def extract_zip_findings(blob, build_id, artifact_name, outdir):
     except zipfile.BadZipFile as e:
         print(f"  artifact {artifact_name}: skipped ({e})", file=sys.stderr)
         return out, skipped
+    build_seg = f"build-{_safe_segment(build_id, '0')}"
+    art_seg = _safe_segment(artifact_name, "artifact")
+    outdir_resolved = outdir.resolve()
     for n, info in enumerate(zf.infolist()):
         if info.is_dir() or n >= MAX_MEMBERS or info.file_size > MAX_MEMBER_BYTES:
             continue
         data = zf.read(info)
-        dest = safe_dest(outdir / f"build-{build_id}" / artifact_name, info.filename)
+        dest = safe_dest(outdir, f"{build_seg}/{art_seg}/{info.filename}")
+        if dest is not None:
+            try:
+                dest.resolve().relative_to(outdir_resolved)
+            except ValueError:
+                dest = None
         if dest is not None:
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(data)
-        found = parse_member(info.filename, data, f"artifact {artifact_name}/{info.filename}")
+        src = f"artifact {artifact_name}/{info.filename}"
+        if rules is None:
+            found = parse_member(info.filename, data, src)
+        else:
+            parser = parser_for_member(rules, info.filename)
+            if parser is None:
+                continue
+            found = parse_member_with(parser, info.filename, data, src)
         if found is None:
             skipped.append(f"{artifact_name}/{info.filename}")
         else:
@@ -176,19 +288,92 @@ def map_paths(findings, repo_paths):
     return findings
 
 
+def make_analysis_opts(*, config_path=None, step=None, artifact=None, settings_dir=None):
+    """Build an options dict for `collect` / `info` that discovers .pr_pull.json with CLI overrides."""
+    return {
+        "config_spec": {
+            "config_path": config_path,
+            "step_override": step,
+            "artifact_override": artifact,
+            "settings_dir": settings_dir,
+        },
+        "cache": {},
+    }
+
+
+def _base_ref(pr, iterations):
+    if iterations:
+        return iterations[0].get("base_commit") or ""
+    return ""
+
+
+def resolve_config(opts, provider, pr=None, iterations=None):
+    """Resolve the active analysis config dict for `provider` from `opts`.
+
+    Errors in an explicit `--analysis-config` file raise AnalysisConfigError.
+    Errors in a repo or settings-folder `.pr_pull.json` print a warning and fall back to defaults.
+    """
+    provider_name = getattr(provider, "name", "") or "ado"
+    if opts is None:
+        opts = make_analysis_opts()
+    if "config_spec" in opts:
+        if "config" in opts and pr is None and iterations is None:
+            return opts["config"]
+        base = _base_ref(pr, iterations)
+        head = (pr or {}).get("head_commit") or ""
+        ref_key = (base, head)
+        spec = opts["config_spec"]
+        if "config" not in opts or opts.get("_resolved_ref") != ref_key:
+            try:
+                new_cfg = discover_config(
+                    provider, base,
+                    head_commit=head,
+                    config_path=spec.get("config_path"),
+                    settings_dir=spec.get("settings_dir"),
+                    step_override=spec.get("step_override"),
+                    artifact_override=spec.get("artifact_override"),
+                )
+            except AnalysisConfigError as e:
+                if spec.get("config_path") is not None:
+                    raise
+                print(f"Warning: {e} Falling back to built-in analysis defaults.", file=sys.stderr)
+                fallback = default_config(
+                    provider_name, source=f"built-in defaults (config error: {e})")
+                new_cfg = apply_cli_overrides(
+                    fallback, step=spec.get("step_override"), artifact=spec.get("artifact_override"))
+            for note in new_cfg.get("warnings") or []:
+                print(f"  note: {note}", file=sys.stderr)
+            if "config" in opts and opts["config"] != new_cfg:
+                opts.get("cache", {}).clear()
+            opts["config"] = new_cfg
+            opts["_resolved_ref"] = ref_key
+        return opts["config"]
+    if "config" in opts:
+        return opts["config"]
+    # Legacy opts dict: {"step": re.Pattern | None, "artifact": re.Pattern, "cache": {}}
+    cfg = default_config(provider_name, source="built-in defaults")
+    return apply_cli_overrides(cfg, step=opts.get("step"), artifact=opts.get("artifact"))
+
+
 def collect(provider, pr, pr_id, iterations, entries, opts, out):
     """Findings for every recent pipeline run of this PR, or None if they cannot be read."""
     from .providers import as_provider
     provider = as_provider(provider)
     try:
+        cfg = resolve_config(opts, provider, pr, iterations)
+    except AnalysisConfigError as e:
+        sys.exit(str(e))
+    try:
         with provider.soft_auth():
-            builds = provider.list_builds(pr_id, pr, iterations)
+            all_builds = provider.list_builds(pr_id, pr, iterations)
+            builds = [b for b in all_builds if matches_pipeline(cfg, b.get("pipeline", ""))]
             repo_paths = [c["path"] for c in entries]
             result = {"builds": [], "findings": []}
+            call_opts = {**opts, "config": cfg}
             for b in builds:
                 cached = opts["cache"].get(b["id"])
                 if cached is None:
-                    cached = provider.build_findings(b, opts, out / "analysis")
+                    cached = provider.build_findings(b, call_opts, out / "analysis")
                     if b.get("status") == "completed":
                         opts["cache"][b["id"]] = cached
                 seen = set()
@@ -210,22 +395,43 @@ def collect(provider, pr, pr_id, iterations, entries, opts, out):
         return None
 
 
-def info(provider, pr, pr_id, iterations):
-    """Print what the PR's pipeline runs publish, to help choose --analysis-step/-artifact."""
+def info(provider, pr, pr_id, iterations, opts=None):
+    """Print the active analysis config and what the PR's pipeline runs publish."""
     from .providers import as_provider
     provider = as_provider(provider)
+    try:
+        cfg = resolve_config(opts, provider, pr, iterations)
+    except AnalysisConfigError as e:
+        sys.exit(str(e))
+    print(format_config(cfg))
     for b in provider.list_builds(pr_id, pr, iterations):
-        print(f"\nBuild {b['id']} {b['number']} ({b['pipeline'] or '?'}): {b['result']}, iteration {b['iter']}")
+        skipped = "" if matches_pipeline(cfg, b.get("pipeline", "")) else " [filtered out by config]"
+        print(f"\nBuild {b['id']} {b['number']} ({b['pipeline'] or '?'}): {b['result']}, "
+              f"iteration {b['iter']}{skipped}")
         details = provider.build_info(b)
-        print("  Steps with warnings or errors:")
+        heading = details.get("steps_heading") or "Steps with warnings or errors"
+        print(f"  {heading}:")
         for step in details["steps"]:
-            print(f"    {step['name']} [{step['kind']}]: {step['issues']} issue(s), "
-                  f"{step['located']} with a file and line")
+            if step.get("issues") is None and step.get("note"):
+                print(f"    {step['name']} [{step['kind']}]: {step['note']}")
+            else:
+                extra = f" ({step['note']})" if step.get("note") else ""
+                print(f"    {step['name']} [{step['kind']}]: {step['issues']} issue(s), "
+                      f"{step['located']} with a file and line{extra}")
         if not details["steps"]:
             print("    none")
         print("  Artifacts:")
         for a in details["artifacts"]:
-            print(f"    {a['name']} [{a['kind']}]")
+            if a.get("report_only"):
+                note = " [report only; add to artifacts:paths to download]"
+            else:
+                rules = matching_artifact_rules(cfg, a.get("name", ""))
+                if rules:
+                    parsers = ", ".join(dict.fromkeys(r["parser"] for r in rules))
+                    note = f" -> parser: {parsers}"
+                else:
+                    note = " [ignored]"
+            print(f"    {a['name']} [{a['kind']}]{note}")
         if not details["artifacts"]:
             print("    none")
-    print("\nUse --analysis-step REGEX and --analysis-artifact REGEX to choose what to read.")
+    print(f"\nConfigure in {CONFIG_FILENAME}, or override with --analysis-step / --analysis-artifact / --analysis-config.")

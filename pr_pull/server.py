@@ -148,7 +148,9 @@ class State:
         statuses = self.provider.valid_statuses or None
         results = []
         for d in drafts:
-            error, partial = check_draft(d, statuses=statuses), False
+            error = check_draft(d, statuses=statuses,
+                                string_thread_ids=self.provider.string_thread_ids)
+            partial = False
             if not error and d["kind"] == "reply" and d["threadId"] not in threads:
                 error = "Thread not found on this PR."
             if not error:

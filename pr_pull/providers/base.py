@@ -104,6 +104,7 @@ class Provider(ABC):
     repo_label = ""
     valid_statuses = frozenset()
     supports_tracking_id = False
+    string_thread_ids = False
 
     @abstractmethod
     def get_pr(self, pr_id):

@@ -10,7 +10,7 @@ SOURCES = [p for p in ROOT.rglob("*")
 
 # Hosts that may appear: the placeholder names used in docs and tests, plus localhost.
 ALLOWED_HOSTS = ("127.0.0.1", "localhost", "example.test", "ado.example.test", "github.com",
-                 "docs.microsoft.com", "www.w3.org", "<server>")
+                 "gitlab.com", "docs.microsoft.com", "www.w3.org", "<server>")
 
 
 class NoSecretsOrServers(unittest.TestCase):
