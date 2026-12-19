@@ -29,30 +29,30 @@ function gotoChange(d){
 }
 function historyView(m,f){
  const g=D.stats&&D.stats.git,fl=g&&g.files[f.path];
- m.append(el('h4',{},'In this PR'));
+ m.append(el('h4',{},'In this '+prov().request));
  const its=D.iterations.filter(i=>f.versions.some(v=>v.i===i.id));
- m.append(its.length?tbl(['Iteration','Date','Commit','Description',''],its.map(i=>{
+ m.append(its.length?tbl([cap(prov().iter),'Date','Commit','Description',''],its.map(i=>{
   const k=D.iterations.findIndex(x=>x.id===i.id);
   return el('tr',{},el('td',{},String(i.id)),el('td',{},i.date),el('td',{},i.commit),el('td',{},i.desc),
    el('td',{},el('button',{onclick:()=>{st.tab='diff';st.to=i.id;st.from=k>0?D.iterations[k-1].id:0;render()}},'Show these changes')));
- })):el('p',{class:'mut'},'This file did not change in any iteration.'));
+ })):el('p',{class:'mut'},'This file did not change in any '+prov().iter+'.'));
  m.append(el('h4',{},g?'On '+g.branch+', last '+g.days+' days':'On the target branch'));
  if(!g){m.append(el('p',{class:'mut'},'Git history is not available (the server refused the request, or this run had no version data).'));return}
  if(!fl){m.append(el('p',{class:'mut'},'History is only fetched for the first 40 files. Use the link below.'))}
- else if(!fl.log.length)m.append(el('p',{class:'mut'},'No commits to this file on '+g.branch+' in that period (it may be new in this PR).'));
+ else if(!fl.log.length)m.append(el('p',{class:'mut'},'No commits to this file on '+g.branch+' in that period (it may be new in this '+prov().request+').'));
  else{
   const out=el('div');
   m.append(tbl(['Date','Author','Message','Commit',...(D.live?['']:[])],fl.log.map(c=>el('tr',{},
    el('td',{},c.d),el('td',{},c.a),el('td',{},c.m),
-   el('td',{},el('a',{href:g.web+'/commit/'+c.id,target:'_blank',rel:'noopener'},c.id.slice(0,8))),
+   el('td',{},el('a',{href:commitUrl(g,c.id),target:'_blank',rel:'noopener'},c.id.slice(0,8))),
    ...(D.live?[el('td',{},el('button',{onclick:async()=>{
      try{const r=await call('/api/fileat',{path:f.path,commit:c.id});
-      out.replaceChildren(el('h4',{},'Commit '+c.id.slice(0,8)+' → this PR, '+itLabel(latestId())),
-       r.text==null?el('p',{},'File missing or binary at that commit.'):(r.text===contentAt(f,latestId())?el('p',{},'Identical to the PR.'):diffView(f,r.text,contentAt(f,latestId()))));
-      out.scrollIntoView({block:'start'})}catch(e){flash(e.message,true)}}},'Diff against PR'))]:[])))),out);
+      out.replaceChildren(el('h4',{},'Commit '+c.id.slice(0,8)+' → this '+prov().request+', '+itLabel(latestId())),
+       r.text==null?el('p',{},'File missing or binary at that commit.'):(r.text===contentAt(f,latestId())?el('p',{},'Identical to the '+prov().request+'.'):diffView(f,r.text,contentAt(f,latestId()))));
+      out.scrollIntoView({block:'start'})}catch(e){flash(e.message,true)}}},'Diff against '+prov().request))]:[])))),out);
   if(fl.commits>fl.log.length)m.append(el('p',{class:'mut'},'Showing the latest '+fl.log.length+' of '+fl.commits+'.'));
  }
- m.append(el('p',{},el('a',{href:(g.web)+'?path='+encodeURIComponent(f.path)+'&version=GB'+encodeURIComponent(g.branch)+'&_a=history',target:'_blank',rel:'noopener'},'Open the full history in Azure DevOps')));
+ m.append(el('p',{},el('a',{href:historyUrl(g,f.path),target:'_blank',rel:'noopener'},'Open the full history in '+prov().label)));
 }
 
 /* ---------- overview extras ---------- */
@@ -61,12 +61,12 @@ function reviewPanels(m){
  const files=D.files,rv=files.filter(f=>revState(f)==='yes').length;
  const tot=Object.values(ch).reduce((a,c)=>({a:a.a+c.add,d:a.d+c.del}),{a:0,d:0}),lines=tot.a+tot.d;
  const size=lines<=100?'Small':lines<=400?'Medium':lines<=1000?'Large':'Very large';
- const act=D.threads.filter(t=>t.status==='active').length;
+ const act=D.threads.filter(isOpenThread).length;
  const fs=D.analysis?D.analysis.findings.filter(f=>inIter(f,latestId())):[];
  const card=(n,l,cls)=>el('div',{class:'card'+(cls?' '+cls:'')},el('b',{},String(n)),l);
  m.append(el('h3',{},'At a glance'),el('div',{class:'cards'},
-  card(files.length,'files changed'),card(sgn(tot.a,tot.d),'lines, whitespace ignored'),card(size,'PR size'),
-  card(D.iterations.length,'iterations'),card(act+'/'+D.threads.length,'active / all threads',act?'warn':null),
+  card(files.length,'files changed'),card(sgn(tot.a,tot.d),'lines, whitespace ignored'),card(size,prov().request+' size'),
+  card(D.iterations.length,prov().iters),card(act+'/'+D.threads.length,prov().open_label+' / all threads',act?'warn':null),
   D.analysis?card(fs.filter(f=>f.status==='new').length+(fs.some(f=>!f.status)?'+':''),'new findings',fs.some(f=>f.status==='new'&&f.sev==='error')?'bad':fs.some(f=>f.status==='new')?'warn':null):null,
   card(sugOpen().length,'suggested comments',null),card(rv+'/'+files.length,'files reviewed',rv===files.length&&files.length?'good':null)));
  // file types
@@ -81,28 +81,28 @@ function reviewPanels(m){
  const commented=new Set(D.threads.filter(t=>t.path!=='(general)').map(t=>t.path));
  const quiet=files.filter(f=>!commented.has(f.path)).length;
  const ageDays=D.pr.created?Math.max(0,Math.round((Date.now()-Date.parse(D.pr.created))/864e5)):null;
- const gaps=D.iterations.slice(1).map((i,k)=>{const h=(Date.parse(i.date.replace(' ','T'))-Date.parse(D.iterations[k].date.replace(' ','T')))/36e5;return 'iteration '+i.id+' after '+(h<48?Math.round(h)+' h':Math.round(h/24)+' days')});
+ const gaps=D.iterations.slice(1).map((i,k)=>{const h=(Date.parse(i.date.replace(' ','T'))-Date.parse(D.iterations[k].date.replace(' ','T')))/36e5;return prov().iter+' '+i.id+' after '+(h<48?Math.round(h)+' h':Math.round(h/24)+' days')});
  m.append(el('h3',{},'Review activity'),el('p',{},
   [...stat].map(([k,v])=>v+' '+k).join(', ')||'No comment threads yet',
   '. ',quiet+' of '+files.length+' files have no comments. ',
-  ageDays!=null&&D.pr.status==='active'?'Open for '+ageDays+' day'+(ageDays===1?'':'s')+'. ':'',
-  gaps.length?'Pushes: '+gaps.join(', ')+'.':''),
+  ageDays!=null&&prov().open_pr_states.includes(D.pr.status)?'Open for '+ageDays+' day'+(ageDays===1?'':'s')+'. ':'',
+  gaps.length?'Updates: '+gaps.join(', ')+'.':''),
   by.size?el('p',{class:'mut'},'Comments by person: '+[...by].sort((x,y)=>y[1]-x[1]).map(([a,n])=>a+' '+n).join(', ')):null);
  // where to look first
  const rows=files.map(f=>{
   const c=ch[f.path],x=cx[f.path],g=git[f.path],why=[];let score=0;
   const nw=fs.filter(q=>q.path===f.path&&q.status==='new').length;
   const hi=fs.filter(q=>q.path===f.path&&q.sev==='error'&&q.status!=='unchanged').length;
-  const at=threadsFor(f.path).filter(t=>t.status==='active').length;
+  const at=threadsFor(f.path).filter(isOpenThread).length;
   if(nw){why.push(nw+' new finding'+(nw>1?'s':''));score+=5*nw}
   if(hi){why.push(hi+' high severity');score+=3*hi}
-  if(at){why.push(at+' active thread'+(at>1?'s':''));score+=2*at}
+  if(at){why.push(at+' '+prov().open_label+' thread'+(at>1?'s':''));score+=2*at}
   if(c&&c.rework>=20){why.push(c.rework+' lines reworked');score+=c.rework/20}
   if(c&&c.add+c.del>=100){why.push('large change');score+=(c.add+c.del)/50}
   if(x&&x.maxCc>=15){why.push('complex function (cc '+x.maxCc+')');score+=x.maxCc/5}
   if(g&&g.commits>=10){why.push('busy file ('+g.commits+' commits)');score+=g.commits/3}
   return{f,why,score}}).filter(r=>r.why.length).sort((a,b)=>b.score-a.score).slice(0,10);
- if(rows.length)m.append(el('h3',{},'Where to look first'),el('p',{class:'mut'},'A rough ranking from new findings, high severity, active threads, rework, size, complexity and how busy the file is on the target branch.'),
+ if(rows.length)m.append(el('h3',{},'Where to look first'),el('p',{class:'mut'},'A rough ranking from new findings, high severity, '+prov().open_label+' threads, rework, size, complexity and how busy the file is on the target branch.'),
   tbl(['File','Why'],rows.map(r=>el('tr',{},el('td',{},fileLink(r.f.path,()=>{st.file=D.files.indexOf(r.f);st.tab='diff';st.from=0;st.to=latestId();render()})),el('td',{},r.why.join(', '))))));
 }
 

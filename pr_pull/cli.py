@@ -167,6 +167,7 @@ def main():
     if args.html:
         write_html(out, bundle["pr"], bundle["iterations"], bundle["entries"],
                    bundle["history"], bundle["views"], provider.repo_label,
-                   with_local(bundle.get("analysis"), bundle.get("local")), bundle.get("stats"))
+                   with_local(bundle.get("analysis"), bundle.get("local")), bundle.get("stats"),
+                   provider=provider.name or "ado")
     if args.serve:
         serve(provider, pr_id, out, bundle, args.port, not args.no_open, analysis)

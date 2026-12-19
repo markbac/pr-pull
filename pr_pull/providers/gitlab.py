@@ -379,7 +379,7 @@ def _adapt_discussion(raw, versions_by_head, latest_iter):
     if resolvable:
         status = "resolved" if all(n.get("resolved") for n in resolvable) else "unresolved"
     else:
-        status = "resolved" if first.get("resolved") else "unresolved"
+        status = "comment"
 
     return make_thread(
         id=raw["id"],

@@ -95,6 +95,88 @@ def file_history(*, days, branch, web, files):
     return {"days": days, "branch": branch, "web": web, "files": files}
 
 
+PROVIDER_META = {
+    "ado": {
+        "name": "ado",
+        "label": "Azure DevOps",
+        "request": "PR",
+        "request_full": "Pull request",
+        "iter": "iteration",
+        "iters": "iterations",
+        "iter_short": "Iter",
+        "reviewers_label": "Reviewers",
+        "changes_label": "votes",
+        "open_status": "active",
+        "open_label": "active",
+        "statuses": [
+            ["fixed", "Resolved"],
+            ["wontFix", "Won't fix"],
+            ["closed", "Closed"],
+            ["byDesign", "By design"],
+            ["active", "Active"],
+            ["pending", "Pending"],
+        ],
+        "separate_write_token": True,
+        "history_url_style": "ado",
+        "open_pr_states": ["active"],
+        "token_hint": "Posting needs a token with Code (Read & write). It is sent only to your own ADO server, via this local page.",
+        "build_hint": "No static analysis builds were found, or the PAT needs Build (Read)",
+    },
+    "gitlab": {
+        "name": "gitlab",
+        "label": "GitLab",
+        "request": "MR",
+        "request_full": "Merge request",
+        "iter": "version",
+        "iters": "versions",
+        "iter_short": "Ver",
+        "reviewers_label": "Approvals",
+        "changes_label": "approvals",
+        "open_status": "unresolved",
+        "open_label": "unresolved",
+        "statuses": [
+            ["resolved", "Resolved"],
+            ["unresolved", "Unresolved"],
+        ],
+        "separate_write_token": False,
+        "history_url_style": "gitlab",
+        "open_pr_states": ["opened"],
+        "token_hint": "Posting needs a GitLab access token with api scope. It is sent only to your GitLab server, via this local page.",
+        "build_hint": "No static analysis pipelines were found, or the token needs read_api or api scope",
+    },
+    "github": {
+        "name": "github",
+        "label": "GitHub",
+        "request": "PR",
+        "request_full": "Pull request",
+        "iter": "commit",
+        "iters": "commits",
+        "iter_short": "Commit",
+        "reviewers_label": "Reviews",
+        "changes_label": "reviews",
+        "open_status": "unresolved",
+        "open_label": "unresolved",
+        "statuses": [
+            ["resolved", "Resolved"],
+            ["unresolved", "Unresolved"],
+        ],
+        "separate_write_token": False,
+        "history_url_style": "github",
+        "open_pr_states": ["open", "draft"],
+        "token_hint": "Posting needs a GitHub token with repo scope (or pull requests write). It is sent only to GitHub, via this local page.",
+        "build_hint": "No static analysis workflow runs were found, or the token lacks actions or checks read access",
+    },
+}
+
+
+def provider_meta(name="ado"):
+    """Display wording, thread statuses and URL styles for a provider."""
+    key = name if name in PROVIDER_META else "ado"
+    base = PROVIDER_META[key]
+    return {**base, "statuses": [list(pair) for pair in base["statuses"]],
+            "open_pr_states": list(base["open_pr_states"])}
+
+
 # ---- provider interface ----
 
 class Provider(ABC):

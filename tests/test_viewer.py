@@ -6,7 +6,17 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from pr_pull import viewer
+from pr_pull import pull, report, viewer
+from pr_pull.providers.base import (
+    build as make_build,
+    changed_file,
+    comment as make_comment,
+    iteration as make_iter,
+    provider_meta,
+    pull_request,
+    reviewer,
+    thread as make_thread,
+)
 
 DATA = {"pr": {"id": 1, "title": "t", "status": "active", "author": "a", "created": "", "source": "s",
                "target": "m", "description": "", "repo": "P/R", "reviewers": []},
@@ -43,6 +53,188 @@ class Page(unittest.TestCase):
             path.write_text(js, encoding="utf-8")
             result = subprocess.run(["node", "--check", str(path)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+
+def _sample_pr(status="active"):
+    return pull_request(
+        id=42, title="Fix parser", status=status, author="alice",
+        created="2026-04-01T10:00:00Z", source="fix/parser", target="main",
+        reviewers=[reviewer(name="bob", vote="approved")],
+    )
+
+
+def _sample_bundle(provider_name):
+    status_map = {"ado": "active", "gitlab": "opened", "github": "open"}
+    open_status = provider_meta(provider_name)["open_status"]
+    pr = _sample_pr(status=status_map[provider_name])
+    iters = [make_iter(id=1, created="2026-04-01T10:00:00Z", description="First", commit="abc123456789")]
+    files = [changed_file(path="/src/a.c", change="edit")]
+    history = {"/src/a.c": [(0, b"int x = 1;\n"), (1, b"int x = 2;\n")]}
+    threads = [
+        make_thread(id=10, status=open_status, path="/src/a.c", line=1, iter=1,
+                    comments=[make_comment(id=1, author="bob", created="2026-04-01T11:00:00Z", text="Check x")]),
+        make_thread(id=11, status="fixed" if provider_name == "ado" else "resolved", path="/src/a.c", line=1, iter=1,
+                    comments=[make_comment(id=2, author="bob", created="2026-04-01T11:05:00Z", text="Done")]),
+    ]
+    if provider_name in ("github", "gitlab"):
+        threads.append(make_thread(
+            id="ic-99", status="comment", path="(general)", iter=0,
+            comments=[make_comment(id=99, author="carol", created="2026-04-01T11:10:00Z", text="General note")],
+        ))
+    views = pull.thread_views(threads)
+    return pr, iters, files, history, views
+
+
+class ProviderWordingAndStatuses(unittest.TestCase):
+    def test_build_data_embeds_provider_metadata(self):
+        for name, expected_req, expected_iter, expected_statuses in (
+            ("ado", "PR", "iteration", 6),
+            ("gitlab", "MR", "version", 2),
+            ("github", "PR", "commit", 2),
+        ):
+            pr, iters, files, history, threads = _sample_bundle(name)
+            data = viewer.build_data(pr, iters, files, history, threads, "org/repo", provider=name)
+            meta = data["provider"]
+            self.assertEqual(meta["name"], name)
+            self.assertEqual(meta["request"], expected_req)
+            self.assertEqual(meta["iter"], expected_iter)
+            self.assertEqual(len(meta["statuses"]), expected_statuses)
+
+    def test_rendered_page_has_provider_specific_hints_and_no_ado_leaks(self):
+        pr, iters, files, history, threads = _sample_bundle("ado")
+        ado_page = viewer.render_page(viewer.build_data(pr, iters, files, history, threads, "org/repo", provider="ado"))
+        self.assertIn("Code (Read & write)", ado_page)
+        self.assertIn("Build (Read)", ado_page)
+
+        for name, tok_scope, bld_scope in (
+            ("gitlab", "api scope", "read_api"),
+            ("github", "repo scope", "actions"),
+        ):
+            pr, iters, files, history, threads = _sample_bundle(name)
+            data = viewer.build_data(pr, iters, files, history, threads, "org/repo", provider=name)
+            page = viewer.render_page(data)
+            self.assertIn(tok_scope, data["provider"]["token_hint"])
+            self.assertIn(bld_scope, data["provider"]["build_hint"])
+            self.assertNotIn("Build (Read)", page)
+            self.assertNotIn("Code (Read & write)", page)
+            self.assertNotIn("may show detached in ADO", page)
+            blob = re.search(r'<script id="data" type="application/json">(.*?)</script>', page, re.S).group(1)
+            self.assertNotIn("Azure DevOps", blob)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_viewer_js_helpers_follow_provider(self):
+        parts = "\n".join(
+            (viewer.VIEWER_DIR / name).read_text("utf-8")
+            for name in ("01_core.js", "02_drafts.js", "04_highlight.js", "05_diff.js", "06_comments.js", "10_review.js", "10b_checklist.js", "10d_suggest.js")
+        )
+        for name in ("ado", "gitlab", "github"):
+            pr, iters, files, history, threads = _sample_bundle(name)
+            data = viewer.build_data(pr, iters, files, history, threads, "org/repo", provider=name)
+            harness = (
+                "const dataJson = " + json.dumps(json.dumps(data)) + ";\n"
+                "const document = { getElementById: () => ({ textContent: dataJson }) };\n"
+                "const localStorage = { getItem: () => null, setItem: () => {} };\n"
+                "const render = () => {};\n"
+                + parts + "\n"
+                "const g = { web: 'https://example.test/org/repo', branch: 'main' };\n"
+                "console.log(JSON.stringify({\n"
+                "  it0: itLabel(0),\n"
+                "  it1: itLabel(1),\n"
+                "  statuses: statusOpts(),\n"
+                "  openIds: D.threads.filter(isOpenThread).map(t => t.id),\n"
+                "  commitUrl: commitUrl(g, 'deadbeef'),\n"
+                "  historyUrl: historyUrl(g, '/src/a.c'),\n"
+                "  summary: summaryMd(),\n"
+                "}));\n"
+            )
+            res = subprocess.run(["node", "-"], input=harness, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            out = json.loads(res.stdout)
+            self.assertEqual(out["it0"], "Original (base)")
+            self.assertEqual(out["openIds"], [10])
+            if name == "ado":
+                self.assertEqual(out["it1"], "Iteration 1")
+                self.assertEqual(len(out["statuses"]), 7)
+                self.assertEqual(out["statuses"][0], ["", "No status change"])
+                self.assertEqual(out["commitUrl"], "https://example.test/org/repo/commit/deadbeef")
+                self.assertIn("&_a=history", out["historyUrl"])
+                self.assertIn("# Review summary: PR 42", out["summary"])
+                self.assertIn("- Iterations: 1 (reviewing up to iteration 1)", out["summary"])
+                self.assertIn("| Active |", out["summary"])
+            elif name == "gitlab":
+                self.assertEqual(out["it1"], "Version 1")
+                self.assertEqual(out["statuses"], [["", "No status change"], ["resolved", "Resolved"], ["unresolved", "Unresolved"]])
+                self.assertEqual(out["commitUrl"], "https://example.test/org/repo/-/commit/deadbeef")
+                self.assertEqual(out["historyUrl"], "https://example.test/org/repo/-/commits/main/src/a.c")
+                self.assertIn("# Review summary: MR 42", out["summary"])
+                self.assertIn("- Versions: 1 (reviewing up to version 1)", out["summary"])
+                self.assertIn("| Unresolved |", out["summary"])
+                self.assertNotIn("iteration", out["summary"].lower())
+            else:
+                self.assertEqual(out["it1"], "Commit 1")
+                self.assertEqual(out["statuses"], [["", "No status change"], ["resolved", "Resolved"], ["unresolved", "Unresolved"]])
+                self.assertEqual(out["commitUrl"], "https://example.test/org/repo/commit/deadbeef")
+                self.assertEqual(out["historyUrl"], "https://example.test/org/repo/commits/main/src/a.c")
+                self.assertIn("# Review summary: PR 42", out["summary"])
+                self.assertIn("- Commits: 1 (reviewing up to commit 1)", out["summary"])
+                self.assertIn("| Unresolved |", out["summary"])
+                self.assertNotIn("iteration", out["summary"].lower())
+
+
+class ReportWording(unittest.TestCase):
+    def test_summary_markdown_wording_per_provider(self):
+        for name, heading, rev_hdr, it_hdr, it_word in (
+            ("ado", "# Pull request 42:", "## Reviewers", "## Iterations", "iteration 1"),
+            ("gitlab", "# Merge request 42:", "## Approvals", "## Versions", "version 1"),
+            ("github", "# Pull request 42:", "## Reviews", "## Commits", "commit 1"),
+        ):
+            pr, iters, files, _history, threads = _sample_bundle(name)
+            analysis = {
+                "builds": [make_build(id=7, number="7", iter=1, status="completed", result="succeeded", pipeline="ci")],
+                "findings": [],
+            }
+            md = report.render(pr, files, threads, iters, analysis=analysis, provider=name)
+            self.assertIn(heading, md)
+            self.assertIn(rev_hdr, md)
+            self.assertIn(it_hdr, md)
+            self.assertIn(it_word, md)
+
+
+def _hex_to_rgb(color):
+    h = color.lstrip("#")
+    if len(h) == 3:
+        h = "".join(c * 2 for c in h)
+    return tuple(int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+
+
+def _contrast_ratio(c1, c2):
+    def lum(c):
+        r, g, b = _hex_to_rgb(c)
+        lin = [v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4 for v in (r, g, b)]
+        return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+    l1, l2 = sorted((lum(c1), lum(c2)), reverse=True)
+    return (l1 + 0.05) / (l2 + 0.05)
+
+
+class StyleContrast(unittest.TestCase):
+    def test_text_tokens_meet_wcag_aa_in_light_and_dark_themes(self):
+        css = (viewer.VIEWER_DIR / "style.css").read_text("utf-8")
+        light_block, dark_block = css.split("@media(prefers-color-scheme:dark)", 1)
+        dark_block = dark_block.split("}}", 1)[0]
+        parse = lambda block: dict(re.findall(r"--([a-z-]+):(#[0-9a-fA-F]{3,6})", block))
+        for mode, tokens in (("light", parse(light_block)), ("dark", parse(dark_block))):
+            for bg_key in ("bg", "hd"):
+                for fg_key in ("fg", "mut", "acc"):
+                    ratio = _contrast_ratio(tokens[fg_key], tokens[bg_key])
+                    self.assertGreaterEqual(
+                        ratio, 4.5,
+                        f"{mode}: --{fg_key} ({tokens[fg_key]}) on --{bg_key} ({tokens[bg_key]}) contrast {ratio:.2f} < 4.5",
+                    )
+            btn_ratio = _contrast_ratio("#ffffff", tokens["acc-btn"])
+            self.assertGreaterEqual(
+                btn_ratio, 4.5,
+                f"{mode}: #fff on --acc-btn ({tokens['acc-btn']}) contrast {btn_ratio:.2f} < 4.5",
+            )
 
 
 if __name__ == "__main__":

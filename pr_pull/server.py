@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, urlparse
 from .analysis import collect
 from .insight import with_local
 from .post import check_draft, post_draft
-from .providers import PostError, Provider, as_provider
+from .providers import PostError, Provider, as_provider, provider_meta
 from .pull import pull, write_reports
 from .report import thread_views
 from .viewer import build_data, render_page
@@ -45,7 +45,7 @@ class State:
         b = self.bundle
         d = build_data(b["pr"], b["iterations"], b["entries"], b["history"], b["views"],
                        self.provider.repo_label, with_local(b.get("analysis"), b.get("local")),
-                       b.get("stats"))
+                       b.get("stats"), provider=self.provider.name or "ado")
         d["live"] = {"token": self.token, "hasWriteToken": self.write_provider is not None}
         return d
 
@@ -77,8 +77,9 @@ class State:
         iterations = self.provider.list_iterations(self.pr_id)
         old = {i["id"]: i["commit"] for i in b["iterations"]}
         pushed = [i["id"] for i in iterations if old.get(i["id"]) != i["commit"]]
+        meta = provider_meta(self.provider.name or "ado")
         if pushed:
-            items.append(f"{len(pushed)} new push{'es' if len(pushed) > 1 else ''} (iteration {pushed[-1]})")
+            items.append(f"{len(pushed)} new push{'es' if len(pushed) > 1 else ''} ({meta['iter']} {pushed[-1]})")
         threads = self.provider.list_threads(self.pr_id, iterations[-1]["id"])
         before = {v["id"]: v for v in b["views"]}
         new_threads = replies = moved = 0
@@ -97,7 +98,7 @@ class State:
             items.append(f"{moved} thread status change{'s' if moved > 1 else ''}")
         pr = self.provider.get_pr(self.pr_id)
         if pr.get("status") != b["pr"].get("status"):
-            items.append(f"PR is now {pr.get('status')}")
+            items.append(f"{meta['request']} is now {pr.get('status')}")
         votes = {r["name"]: r["vote"] for r in pr.get("reviewers", [])}
         was_votes = {r["name"]: r["vote"] for r in b["pr"].get("reviewers", [])}
         for who, vote in votes.items():

@@ -3,14 +3,16 @@ import json
 from pathlib import Path
 
 from . import __date__, __version__
+from .providers.base import provider_meta
 
 VIEWER_DIR = Path(__file__).with_name("viewer")
 
 
-def build_data(pr, iterations, files, history, views, repo_label, analysis=None, stats=None):
+def build_data(pr, iterations, files, history, views, repo_label, analysis=None, stats=None, provider="ado"):
     """Everything the viewer page shows, as a JSON-able dict."""
     kinds = {c["path"]: c["change"] for c in files}
     tids = {c["path"]: c.get("tracking_id") for c in files}
+    meta = provider_meta(provider)
 
     def text(data):
         return None if data is None else data.decode("utf-8", "replace")
@@ -31,6 +33,7 @@ def build_data(pr, iterations, files, history, views, repo_label, analysis=None,
                    "versions": [{"i": i, "t": None if (d and b"\0" in d) else text(d)}
                                 for i, d in vs]} for path, vs in sorted(history.items())],
         "threads": views,
+        "provider": meta,
         "tool": {"version": __version__, "date": __date__},
     }
     if analysis:
@@ -56,7 +59,7 @@ def render_page(data):
     return head + _read("style.css") + mid + payload + mid2 + js + tail
 
 
-def write_html(out, pr, iterations, files, history, views, repo_label, analysis=None, stats=None):
+def write_html(out, pr, iterations, files, history, views, repo_label, analysis=None, stats=None, provider="ado"):
     """Self-contained offline review page: pick any two versions, diff, comments in place."""
-    data = build_data(pr, iterations, files, history, views, repo_label, analysis, stats)
+    data = build_data(pr, iterations, files, history, views, repo_label, analysis, stats, provider=provider)
     (out / "review.html").write_text(render_page(data), encoding="utf-8")

@@ -36,8 +36,8 @@ function markIn(text,re){
  out.push(text.slice(last));return out;
 }
 function searchView(m){
- const q=el('input',{type:'search',id:'sq',placeholder:'Search the PR',style:'width:320px'});q.value=SQ.q;
- const sc=el('select',{},[['new','Code, latest iteration'],['old','Code, original'],['both','Code, both'],['comments','Comments and drafts']].map(([v,l])=>el('option',{value:v,...(SQ.scope===v?{selected:''}:{})},l)));
+ const q=el('input',{type:'search',id:'sq',placeholder:'Search the '+prov().request,style:'width:320px'});q.value=SQ.q;
+ const sc=el('select',{},[['new','Code, latest '+prov().iter],['old','Code, original'],['both','Code, both'],['comments','Comments and drafts']].map(([v,l])=>el('option',{value:v,...(SQ.scope===v?{selected:''}:{})},l)));
  const cs=el('input',{type:'checkbox',...(SQ.cs?{checked:''}:{})}),re=el('input',{type:'checkbox',...(SQ.re?{checked:''}:{})});
  const res=el('div');
  const run=()=>{
@@ -59,6 +59,6 @@ function searchView(m){
  };
  q.onkeydown=e=>{if(e.key==='Enter')run()};sc.onchange=run;cs.onchange=run;re.onchange=run;
  m.append(el('h2',{},'Search'),el('div',{},q,' ',sc,' ',el('label',{},cs,' Match case'),' ',el('label',{},re,' Pattern (regex)'),' ',el('button',{class:'primary',onclick:run},'Search')),
-  el('p',{class:'mut'},'Searches the files of this PR, not the whole repository. Click a result to open it.'),res);
+  el('p',{class:'mut'},'Searches the files of this '+prov().request+', not the whole repository. Click a result to open it.'),res);
  if(SQ.q)run();
 }

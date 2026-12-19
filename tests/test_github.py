@@ -121,12 +121,22 @@ class GitHubPullAndAnalysis(unittest.TestCase):
         self.assertEqual(git["/n.py"]["commits"], 0)
         data = build_data(self.bundle["pr"], self.bundle["iterations"], self.bundle["entries"],
                           self.bundle["history"], self.bundle["views"], self.prov.repo_label,
-                          with_local(self.bundle["analysis"], self.bundle["local"]), self.bundle["stats"])
+                          with_local(self.bundle["analysis"], self.bundle["local"]), self.bundle["stats"],
+                          provider=self.prov.name)
         self.assertIn("function render()", render_page(data))
+        self.assertEqual(data["provider"]["name"], "github")
+        self.assertEqual(data["provider"]["iter"], "commit")
         self.assertEqual([it["sha"] for it in data["iterations"]], [SHA["c1"], SHA["c2"]])
         write_html(self.out, self.bundle["pr"], self.bundle["iterations"], self.bundle["entries"],
-                   self.bundle["history"], self.bundle["views"], self.prov.repo_label)
-        self.assertTrue((self.out / "review.html").exists())
+                   self.bundle["history"], self.bundle["views"], self.prov.repo_label,
+                   provider=self.prov.name)
+        html_text = (self.out / "review.html").read_text(encoding="utf-8")
+        self.assertIn('"name": "github"', html_text)
+        summary_md = (self.out / "summary.md").read_text(encoding="utf-8")
+        self.assertIn("# Pull request 5:", summary_md)
+        self.assertIn("## Reviews", summary_md)
+        self.assertIn("## Commits", summary_md)
+        self.assertIn("commit 1", summary_md)
         raw_pr = json.loads((self.out / "pr.json").read_text(encoding="utf-8"))
         self.assertEqual(raw_pr["number"], 5)
 
@@ -326,6 +336,16 @@ class GitHubServeAndPost(unittest.TestCase):
         except urllib.error.HTTPError as e:
             return e.code, e.read()
 
+    def test_serve_page_requires_token_and_embeds_github_provider(self):
+        code, _ = self.request("/")
+        self.assertEqual(code, 404)
+        code, body = self.request(f"/?t={self.state.token}")
+        self.assertEqual(code, 200)
+        html_text = body.decode("utf-8")
+        self.assertIn('"name": "github"', html_text)
+        self.assertIn('"iter": "commit"', html_text)
+        self.assertIn('"statuses": [["resolved", "Resolved"], ["unresolved", "Unresolved"]]', html_text)
+
     def test_serve_fileat_post_graphql_resolve_and_watch_changes(self):
         h = {"X-Token": self.state.token}
         code, body = self.request("/api/fileat", "POST", {"path": "/a.c", "commit": SHA["old"]}, h)
@@ -371,6 +391,63 @@ class GitHubServeAndPost(unittest.TestCase):
         code, body = self.request("/api/refresh", "POST", {}, h)
         self.assertEqual(json.loads(body)["live"]["pulled"], ["PR is now merged"])
         self.assertEqual(self.state.changes(), [])
+
+    def test_serve_watch_detects_new_push_and_pulls_updated_files(self):
+        mock = MockGitHub().start()
+        httpd = None
+        try:
+            prov, pr_num = make_github_provider(mock)
+            with isolated_settings(), tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp)
+                bundle = pull(prov, pr_num, out, True, None)
+                prov.set_web_mode()
+                state = server.State(prov, pr_num, out, bundle, analysis=None)
+                httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(state))
+                port = httpd.server_address[1]
+                threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+                def call(path, method="POST", body=None):
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}{path}", method=method,
+                        data=None if body is None else json.dumps(body).encode(),
+                        headers={"Host": f"127.0.0.1:{port}", "X-Token": state.token},
+                    )
+                    with urllib.request.urlopen(req) as r:
+                        return r.status, json.loads(r.read())
+
+                sha3 = "3" * 40
+                mock.commits.append({
+                    "sha": sha3,
+                    "commit": {"message": "third commit",
+                               "committer": {"name": "Dev", "date": "2026-12-03T10:00:00Z"}},
+                })
+                mock.pr["head"]["sha"] = sha3
+                mock.files[(sha3, "a.c")] = b"int x;\nint y;\nint z;\nint w;\n"
+                mock.files[(sha3, "n.py")] = mock.files[(SHA["c2"], "n.py")]
+                mock.compare[f"{SHA['c2']}..{sha3}"] = {
+                    "merge_base_commit": {"sha": SHA["c2"]},
+                    "files": [{"filename": "a.c", "status": "modified", "patch": "@@ -1,3 +1,4 @@\n int x;\n int y;\n int z;\n+int w;\n"}],
+                }
+                mock.compare[f"{SHA['base']}..{sha3}"] = {
+                    "merge_base_commit": {"sha": SHA["base"]},
+                    "files": mock.pr_files,
+                }
+
+                code, chg = call("/api/changes", "POST", {})
+                self.assertEqual((code, chg["items"]), (200, ["1 new push (commit 3)"]))
+
+                code, ref = call("/api/refresh", "POST", {})
+                self.assertEqual(code, 200)
+                self.assertEqual(ref["live"]["pulled"], ["1 new push (commit 3)"])
+                self.assertEqual(len(ref["iterations"]), 3)
+                self.assertEqual(ref["iterations"][-1]["sha"], sha3)
+                self.assertIn("int w;", (out / "files" / "a.c").read_text(encoding="utf-8"))
+                self.assertEqual(state.changes(), [])
+        finally:
+            if httpd is not None:
+                httpd.shutdown()
+                httpd.server_close()
+            mock.stop()
 
     def test_cli_post_main_with_confirmation(self):
         mock = MockGitHub().start()

@@ -4,8 +4,18 @@ const $=s=>document.querySelector(s);
 const SEVL={error:'High',warning:'Medium',note:'Low'};
 const sevBadge=s=>el('span',{class:'sevb '+s},SEVL[s]||s);
 const latestId=()=>D.iterations.length?D.iterations[D.iterations.length-1].id:0;
+const prov=()=>D.provider;
+const cap=s=>s?s[0].toUpperCase()+s.slice(1):'';
+const isOpenThread=t=>t.status===prov().open_status;
 const st={file:-1,from:0,to:latestId(),split:true,full:false,ws:true,rf:true,wd:true,tab:'diff',q:'',hideRev:false,an:'changed',show:'all',anf:{cat:'all',sev:'warning',text:'',inPr:true,changed:true,iter:null}}; // file: -1 overview, -2 drafts, -3 analysis
-const itLabel=i=>i===0?'Original (base)':'Iteration '+i;
+const itLabel=i=>i===0?'Original (base)':cap(prov().iter)+' '+i;
+const commitUrl=(g,id)=>prov().history_url_style==='gitlab'?g.web+'/-/commit/'+id:g.web+'/commit/'+id;
+const historyUrl=(g,path)=>{
+ const s=prov().history_url_style,rel=path.replace(/^\/+/,'');
+ if(s==='gitlab')return g.web+'/-/commits/'+encodeURIComponent(g.branch)+'/'+rel;
+ if(s==='github')return g.web+'/commits/'+encodeURIComponent(g.branch)+'/'+rel;
+ return g.web+'?path='+encodeURIComponent(path)+'&version=GB'+encodeURIComponent(g.branch)+'&_a=history';
+};
 const endOf=t=>t.endLine||t.line;
 const threadsFor=p=>D.threads.filter(t=>t.path===p);
 const contentAt=(f,id)=>{let r=null;for(const v of f.versions)if(v.i<=id)r=v.t;return r};

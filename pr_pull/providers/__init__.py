@@ -2,6 +2,7 @@
 from .ado import AdoProvider, normalize_repo_url as _ado_normalize_repo_url
 from .base import (
     AuthError,
+    PROVIDER_META,
     PostError,
     Provider,
     build,
@@ -9,6 +10,7 @@ from .base import (
     comment,
     file_history,
     iteration,
+    provider_meta,
     pull_request,
     reviewer,
     thread,
@@ -88,6 +90,7 @@ __all__ = [
     "GitHubProvider",
     "GitLabApi",
     "GitLabProvider",
+    "PROVIDER_META",
     "PostError",
     "Provider",
     "as_provider",
@@ -101,6 +104,7 @@ __all__ = [
     "normalize_repo_url",
     "open_provider",
     "provider_class_for",
+    "provider_meta",
     "pull_request",
     "reviewer",
     "set_provider_pat",
