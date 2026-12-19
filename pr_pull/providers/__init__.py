@@ -13,6 +13,12 @@ from .base import (
     reviewer,
     thread,
 )
+from .github import (
+    GitHubApi,
+    GitHubProvider,
+    is_github_url,
+    normalize_repo_url as _github_normalize_repo_url,
+)
 from .gitlab import (
     GitLabApi,
     GitLabProvider,
@@ -24,6 +30,8 @@ from .gitlab import (
 def provider_class_for(target, base_repo=None):
     """Return the Provider class matching `target` (or `base_repo` when `target` is a bare number)."""
     url = base_repo if (target or "").isdigit() else target
+    if is_github_url(url):
+        return GitHubProvider
     if is_gitlab_url(url):
         return GitLabProvider
     return AdoProvider
@@ -31,6 +39,8 @@ def provider_class_for(target, base_repo=None):
 
 def normalize_repo_url(url):
     """Normalize a repository or PR/MR URL for whichever provider handles it."""
+    if is_github_url(url):
+        return _github_normalize_repo_url(url)
     if is_gitlab_url(url):
         return _gitlab_normalize_repo_url(url)
     return _ado_normalize_repo_url(url)
@@ -40,6 +50,8 @@ def as_provider(obj, repo_label=None):
     """Return `obj` if it is already a Provider, else wrap a low-level provider Api."""
     if isinstance(obj, Provider):
         return obj
+    if isinstance(obj, GitHubApi):
+        return GitHubProvider(obj, repo_label=repo_label)
     if isinstance(obj, GitLabApi):
         return GitLabProvider(obj, repo_label=repo_label)
     return AdoProvider(obj, repo_label=repo_label)
@@ -60,13 +72,20 @@ def target_info(target, base_repo=None):
 
 def set_provider_pat(base_repo, *, write=False):
     """Prompt for and save a token for `base_repo`."""
-    cls = GitLabProvider if is_gitlab_url(base_repo) else AdoProvider
+    if is_github_url(base_repo):
+        cls = GitHubProvider
+    elif is_gitlab_url(base_repo):
+        cls = GitLabProvider
+    else:
+        cls = AdoProvider
     return cls.set_pat_for_repo(base_repo, write=write)
 
 
 __all__ = [
     "AdoProvider",
     "AuthError",
+    "GitHubApi",
+    "GitHubProvider",
     "GitLabApi",
     "GitLabProvider",
     "PostError",
@@ -76,6 +95,7 @@ __all__ = [
     "changed_file",
     "comment",
     "file_history",
+    "is_github_url",
     "is_gitlab_url",
     "iteration",
     "normalize_repo_url",

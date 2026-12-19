@@ -147,18 +147,19 @@ class State:
         threads = {t["id"]: t for t in self.write_provider.list_threads(self.pr_id, 0)}
         statuses = self.provider.valid_statuses or None
         results = []
-        for d in drafts:
-            error = check_draft(d, statuses=statuses,
-                                string_thread_ids=self.provider.string_thread_ids)
-            partial = False
-            if not error and d["kind"] == "reply" and d["threadId"] not in threads:
-                error = "Thread not found on this PR."
-            if not error:
-                try:
-                    post_draft(self.write_provider, self.pr_id, d, threads)
-                except PostError as e:
-                    error, partial = str(e), bool(getattr(e, "partial", False))
-            results.append({"ok": error is None, "error": error, "partial": partial})
+        with self.write_provider.post_session(self.pr_id):
+            for d in drafts:
+                error = check_draft(d, statuses=statuses,
+                                    string_thread_ids=self.provider.string_thread_ids)
+                partial = False
+                if not error and d["kind"] == "reply" and d["threadId"] not in threads:
+                    error = "Thread not found on this PR."
+                if not error:
+                    try:
+                        post_draft(self.write_provider, self.pr_id, d, threads)
+                    except PostError as e:
+                        error, partial = str(e), bool(getattr(e, "partial", False))
+                results.append({"ok": error is None, "error": error, "partial": partial})
         try:
             self.refresh()
         except (PostError, SystemExit):

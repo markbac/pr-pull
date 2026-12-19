@@ -18,9 +18,20 @@ class NoSecretsOrServers(unittest.TestCase):
         self.assertGreater(len(SOURCES), 20)
 
     def test_no_pat_shaped_strings(self):
-        # Azure DevOps PATs are 52 characters of lower-case letters and digits 2-7.
-        pat = re.compile(r"(?<![A-Za-z0-9])[a-z2-7]{52}(?![A-Za-z0-9])")
-        hits = [str(p.relative_to(ROOT)) for p in SOURCES if pat.search(p.read_text("utf-8", "replace"))]
+        # Azure DevOps PATs (52 chars [a-z2-7]), GitHub tokens (ghp_/gho_/ghu_/ghs_/ghr_/github_pat_),
+        # and GitLab tokens (glpat-/gloas-/gldt-/glrt-/glcbt-).
+        patterns = [
+            ("ado-pat", re.compile(r"(?<![A-Za-z0-9])[a-z2-7]{52}(?![A-Za-z0-9])")),
+            ("github-classic", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}\b")),
+            ("github-fine-grained", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{22,}\b")),
+            ("gitlab-token", re.compile(r"\bgl(?:pat|oas|dt|rt|cbt|ft|im|so)-[A-Za-z0-9_-]{20,}\b")),
+        ]
+        hits = []
+        for p in SOURCES:
+            text = p.read_text("utf-8", "replace")
+            for kind, pat in patterns:
+                if pat.search(text):
+                    hits.append((p.relative_to(ROOT).as_posix(), kind))
         self.assertEqual(hits, [])
 
     def test_no_real_server_names(self):
