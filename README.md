@@ -2,7 +2,11 @@
 
 Review pull and merge requests on **Azure DevOps Server**, **GitHub (`github.com`)** and **GitLab (`gitlab.com`)** locally. Standard library Python 3.9+, no installs.
 
-## Setup
+**[User Guide (with screenshots)](docs/user-guide.md)** · **[Architecture](docs/architecture.md)**
+
+![Side-by-side diff view in pr_pull showing word highlights, an inline static analysis finding, and an inline comment thread](docs/images/diff-view.png)
+
+## Quick start
 
 The provider is chosen automatically from the URL's host. `--add-repo` accepts Azure DevOps, GitHub and GitLab URLs (a PR/MR URL is trimmed back to the repository):
 
@@ -37,23 +41,28 @@ There is no separate write token on GitHub or GitLab: the explicit confirmation 
 
 ## What it does
 
-- Original, per-iteration versions and diffs, whitespace ignored by default
-- Comments shown in place, reply, set status, add new comments, post after confirmation
-- Static analysis from pipeline warnings and artifacts (SARIF, cppcheck XML, gcc-style text, C-STAT diff report), plus built-in checks and optional cppcheck
-- Churn, complexity, file history and a "where to look first" overview
+- **Side-by-side and unified diffs** across the original base and every iteration, version, or commit — with whitespace ignoring, C-like reformatting detection, syntax highlighting, and word highlights
+- **Inline comments and safe posting:** view threads in place, draft replies, resolve/set status (matched to each provider), add new line/file/general comments, and post after explicit confirmation
+- **Static analysis:** combines CI pipeline warnings, Check Run annotations, and artifacts (SARIF, cppcheck XML, GCC/IAR text, C-STAT diff reports, GitLab Code Quality) with built-in checks and optional `cppcheck`, `flawfinder`, and `lizard`
+- **Review aids:** churn, complexity, target-branch file history, a "where to look first" ranking, an editable review checklist with automatic hints, rule-based suggested comments, full PR/MR search (`/`), and Markdown summary export
+- **Live updates (`--serve`):** watch for new pushes, comments, and reviews/approvals and pull updates in place without losing drafts or review progress
+- **Accessible light & dark UI:** follows your system theme with WCAG AA contrast
+
+See the **[User Guide](docs/user-guide.md)** for a full walkthrough with screenshots (including dark mode, static analysis, suggestions, search, and drafts), and **[Architecture](docs/architecture.md)** for system design, provider internals, and the security model.
 
 ## Settings and secrets
 
 Nothing server-specific, no token and no repo is stored in this repository or in the code. Settings
-live in `%APPDATA%\pr_pull\` (`tokens.json`, `repos.json`); an existing `%APPDATA%\ado_pr_pull\` folder is copied across automatically on first run. The PAT file is plain text protected
-by your Windows profile permissions only, so use a short-lived, narrowly scoped PAT, or set the
-`ADO_PAT` environment variable instead and nothing is saved.
+live in `%APPDATA%\pr_pull\` on Windows (or `~/.config/pr_pull/` on macOS/Linux) as `tokens.json` and `repos.json`; an existing `ado_pr_pull` folder is copied across automatically on first run. Saved tokens are plain text protected
+by your user profile permissions only, so use a short-lived, narrowly scoped token, or supply
+`ADO_PAT` / `GITHUB_TOKEN` / `GITLAB_TOKEN` (or `gh` / `glab`) so nothing is saved.
 
 ## Layout
 
 - `pr_pull.py`, `pr_pull.ps1`: launchers
-- `pr_pull/`: the package (`providers/{ado,gitlab,github}`, `config`, `pull`, `analysis`, `analysis_config`, `insight`, `post`, `server`, `viewer`)
+- `pr_pull/`: the package (`providers/{base,ado,gitlab,github}`, `config`, `pull`, `versions`, `analysis`, `analysis_config`, `insight`, `report`, `post`, `server`, `viewer`, `update`)
 - `pr_pull/viewer/`: page template, stylesheet and numbered JavaScript parts, assembled into one page
+- `docs/`: [User Guide](docs/user-guide.md), [Architecture](docs/architecture.md), and screenshots (`docs/images/`)
 - `tests/`: unit and end-to-end tests against fake Azure DevOps, GitHub and GitLab servers
 
 ## Tests
@@ -166,7 +175,7 @@ Example `.pr_pull.json`:
 
 ## Pulling updates while you review (`--serve`)
 
-- **Watch server** (on by default, in the page header): once a minute, and when you return to the tab, the page asks your local server whether the PR has moved on. If so, a banner says what is new (pushes, new comment threads, replies, thread status changes, a changed PR status, votes) with **Pull now** and **Dismiss**. It costs three small requests to your ADO server per check. Untick it to stop.
-- **Pull updates**: pulls everything now. New pushes trigger a full pull of the new versions, otherwise only comments, votes and builds are re-read. A message lists what came in, or says it was already up to date.
+- **Watch server** (on by default, in the page header): once a minute, and when you return to the tab, the page asks your local server whether the PR/MR has moved on. If so, a banner says what is new (pushes, new comment threads, replies, thread status changes, a changed status, votes/approvals/reviews) with **Pull now** and **Dismiss**. It costs a few small requests to your hosting server per check. Untick it to stop.
+- **Pull updates**: pulls everything now. New pushes trigger a full pull of the new versions, otherwise only comments, reviews/votes and builds are re-read. A message lists what came in, or says it was already up to date.
 - Your drafts, reviewed ticks, checklist and notes are kept in your browser and survive a pull.
 - Without `--serve` (the static `review.html`), run the same command again to update the folder and page.
