@@ -1,0 +1,253 @@
+"""Unit and end-to-end tests for the GitHub provider against the fake GitHub server."""
+import argparse
+import contextlib
+import io
+import json
+import os
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock as um
+
+from pr_pull import analysis, config, post, server
+from pr_pull.insight import with_local
+from pr_pull.providers import GitHubApi, GitHubProvider, normalize_repo_url, provider_class_for
+from pr_pull.providers import github as GH
+from pr_pull.pull import pull
+from pr_pull.viewer import build_data, render_page, write_html
+
+from .mock_github import MockGitHub, SHA, TOKEN
+from .support import isolated_settings
+
+
+def make_github_provider(mock):
+    origin, owner, repo, pr_num = GH.parse_target(mock.pr_url)
+    api = GitHubApi(origin, owner, repo, TOKEN, f"127.0.0.1:{mock.port}", source="environment")
+    return GitHubProvider(api), pr_num
+
+
+class GitHubUrlParsing(unittest.TestCase):
+    def test_parse_pr_url_and_routing(self):
+        url = "https://github.com/acme/widget/pull/42/files"
+        self.assertEqual(GH.parse_target(url), ("https://github.com", "acme", "widget", 42))
+        self.assertIs(provider_class_for(url), GitHubProvider)
+
+    def test_saved_github_repo_and_bare_number(self):
+        with isolated_settings():
+            config.add_repo("gh", "https://github.com/acme/widget/pull/9")
+            self.assertEqual(config.repo_url_for("gh"), "https://github.com/acme/widget")
+            self.assertEqual(GH.parse_target("42", config.repo_url_for("gh")),
+                             ("https://github.com", "acme", "widget", 42))
+            self.assertIs(provider_class_for("42", config.repo_url_for("gh")), GitHubProvider)
+
+    def test_normalize_repo_url_strips_git_suffix(self):
+        self.assertEqual(normalize_repo_url("https://github.com/acme/widget.git"),
+                         "https://github.com/acme/widget")
+
+    def test_invalid_urls_exit(self):
+        with self.assertRaises(SystemExit):
+            GH.parse_target("https://github.com/acme/widget/issues/1")
+        with self.assertRaises(SystemExit):
+            GH.normalize_repo_url("https://github.com/only-owner")
+
+
+class GitHubPullAndAnalysis(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mock = MockGitHub().start()
+        cls.prov, cls.pr_num = make_github_provider(cls.mock)
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.out = Path(cls.tmp.name) / "pr"
+        with isolated_settings():
+            cls.bundle = pull(cls.prov, cls.pr_num, cls.out, True, analysis.make_analysis_opts())
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.mock.stop()
+        cls.tmp.cleanup()
+
+    def test_commits_as_iterations_reviews_and_grouped_threads(self):
+        self.assertEqual(sorted(p.name for p in (self.out / "files").rglob("*") if p.is_file()),
+                         ["a.c", "n.py"])
+        self.assertTrue((self.out / "versions" / "base" / "a.c").exists())
+        self.assertTrue((self.out / "versions" / "iter-1" / "a.c").exists())
+        self.assertTrue((self.out / "versions" / "iter-2" / "a.c").exists())
+        self.assertEqual([(i["id"], i["commit"], i["description"]) for i in self.bundle["iterations"]],
+                         [(1, SHA["c1"], "first commit"), (2, SHA["c2"], "second commit")])
+        # Review states in place of votes (rev's APPROVED wins over earlier COMMENTED).
+        self.assertEqual(self.bundle["pr"]["reviewers"], [
+            {"name": "rev", "vote": "approved", "required": False},
+            {"name": "strict", "vote": "changes requested", "required": False},
+            {"name": "pending_rev", "vote": "no vote", "required": False},
+        ])
+        # Two threads: 1 grouped review thread (2 comments) + 1 general PR issue comment.
+        self.assertEqual(len(self.bundle["views"]), 2)
+        by_id = {v["id"]: v for v in self.bundle["views"]}
+        t101 = by_id[101]
+        self.assertEqual((t101["path"], t101["line"], t101["side"], t101["iter"], t101["status"]),
+                         ("/a.c", 2, "right", 1, "unresolved"))
+        self.assertEqual(len(t101["comments"]), 2)
+        self.assertEqual(by_id["issue-201"]["path"], "(general)")
+
+    def test_check_runs_annotations_and_actions_artifacts(self):
+        a = self.bundle["analysis"]
+        tools = {f["tool"] for f in a["findings"]}
+        self.assertIn("lint", tools)           # Actions job check-run annotation
+        self.assertIn("external-scan", tools)  # standalone check-run annotation
+        self.assertIn("GHTool", tools)         # Actions SARIF artifact
+        mapped = {f["path"] for f in a["findings"] if f["path"]}
+        self.assertEqual(mapped, {"/a.c", "/n.py"})
+
+    def test_token_is_never_sent_to_redirected_artifact_host(self):
+        self.assertGreaterEqual(len(self.mock.artifact_requests), 1)
+        for hdrs in self.mock.artifact_requests:
+            self.assertNotIn("authorization", hdrs)
+
+    def test_file_history_html_info_and_raw_json(self):
+        git = self.bundle["stats"]["git"]["files"]
+        self.assertEqual(git["/a.c"]["commits"], 1)
+        self.assertEqual(git["/n.py"]["commits"], 0)
+        data = build_data(self.bundle["pr"], self.bundle["iterations"], self.bundle["entries"],
+                          self.bundle["history"], self.bundle["views"], self.prov.repo_label,
+                          with_local(self.bundle["analysis"], self.bundle["local"]), self.bundle["stats"])
+        self.assertIn("function render()", render_page(data))
+        write_html(self.out, self.bundle["pr"], self.bundle["iterations"], self.bundle["entries"],
+                   self.bundle["history"], self.bundle["views"], self.prov.repo_label)
+        self.assertTrue((self.out / "review.html").exists())
+        raw_pr = json.loads((self.out / "pr.json").read_text(encoding="utf-8"))
+        self.assertEqual(raw_pr["number"], 5)
+
+        buf = io.StringIO()
+        with isolated_settings(), contextlib.redirect_stdout(buf):
+            analysis.info(self.prov, self.bundle["pr"], self.pr_num, self.bundle["iterations"])
+        info_out = buf.getvalue()
+        self.assertIn("Workflows: all", info_out)
+        self.assertIn("analysis-sarif [actions artifact] -> parser: auto", info_out)
+        self.assertIn("firmware-bin [actions artifact] [ignored]", info_out)
+
+    def test_github_config_file_filters_workflows_jobs_and_artifacts(self):
+        cfg = json.dumps({
+            "github": {
+                "workflows": ["^CI$"],
+                "jobs": [],
+                "artifacts": [{"name": "analysis-sarif", "parser": "sarif"}],
+            }
+        }).encode("utf-8")
+        with isolated_settings(), tempfile.TemporaryDirectory() as tmp:
+            with um.patch.dict(self.mock.files, {(SHA["base"], ".pr_pull.json"): cfg}):
+                res = analysis.collect(self.prov, self.bundle["pr"], self.pr_num,
+                                       self.bundle["iterations"], self.bundle["entries"],
+                                       analysis.make_analysis_opts(), Path(tmp))
+                self.assertEqual({f["tool"] for f in res["findings"]}, {"GHTool"})
+
+
+class GitHubServeAndPost(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mock = MockGitHub().start()
+        cls.prov, cls.pr_num = make_github_provider(cls.mock)
+        cls.tmp = tempfile.TemporaryDirectory()
+        out = Path(cls.tmp.name)
+        with isolated_settings():
+            bundle = pull(cls.prov, cls.pr_num, out, True, analysis.make_analysis_opts())
+        cls.prov.set_web_mode()
+        cls.state = server.State(cls.prov, cls.pr_num, out, bundle, analysis=analysis.make_analysis_opts())
+        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(cls.state))
+        cls.port = cls.httpd.server_address[1]
+        threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+        cls.mock.stop()
+        cls.tmp.cleanup()
+
+    def request(self, path, method="GET", body=None, headers=None):
+        h = {"Host": f"127.0.0.1:{self.port}", **(headers or {})}
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", method=method,
+                                     data=None if body is None else json.dumps(body).encode(), headers=h)
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+
+    def test_serve_fileat_post_graphql_resolve_and_watch_changes(self):
+        h = {"X-Token": self.state.token}
+        code, body = self.request("/api/fileat", "POST", {"path": "/a.c", "commit": SHA["old"]}, h)
+        self.assertEqual((code, json.loads(body)["text"]), (200, "int old;\n"))
+
+        drafts = [
+            {"kind": "reply", "threadId": 101, "text": "Fixed it", "status": "resolved"},
+            {"kind": "new", "path": "/a.c", "line": 2, "endLine": 3, "iter": 2, "text": "Range note"},
+            {"kind": "new", "path": None, "text": "General PR note"},
+        ]
+        code, body = self.request("/api/post", "POST", {"drafts": drafts}, h)
+        self.assertEqual(code, 200, body)
+        res = json.loads(body)["results"]
+        self.assertTrue(all(r["ok"] for r in res), res)
+
+        # Reply via REST, resolve via GraphQL, multi-line comment via REST, general comment via issues API.
+        self.assertIn(("POST", "pulls/5/comments/101/replies", {"body": "Fixed it"}), self.mock.log)
+        self.assertTrue(any("resolveReviewThread" in q and v.get("id") == "PRRT_101"
+                            for q, v in self.mock.gql_log))
+        self.assertTrue(self.mock.gql_resolved[101])
+        self.assertIn(("POST", "pulls/5/comments", {
+            "body": "Range note", "commit_id": SHA["c2"], "path": "a.c",
+            "side": "RIGHT", "start_line": 2, "start_side": "RIGHT", "line": 3,
+        }), self.mock.log)
+        self.assertIn(("POST", "issues/5/comments", {"body": "General PR note"}), self.mock.log)
+
+        # Unresolve via GraphQL also works.
+        code, body = self.request("/api/post", "POST", {
+            "drafts": [{"kind": "reply", "threadId": 101, "text": "", "status": "unresolved"}]
+        }, h)
+        self.assertEqual(code, 200, body)
+        self.assertFalse(self.mock.gql_resolved[101])
+
+        # Watch server detects upstream changes and pulls them.
+        self.assertEqual(self.state.changes(), [])
+        self.mock.pr["merged"] = True
+        code, body = self.request("/api/changes", "POST", {}, h)
+        self.assertEqual(json.loads(body)["items"], ["PR is now merged"])
+        code, body = self.request("/api/refresh", "POST", {}, h)
+        self.assertEqual(json.loads(body)["live"]["pulled"], ["PR is now merged"])
+        self.assertEqual(self.state.changes(), [])
+
+    def test_cli_post_main_with_confirmation(self):
+        mock = MockGitHub().start()
+        try:
+            with isolated_settings(), tempfile.TemporaryDirectory() as tmp:
+                os.environ["GITHUB_TOKEN"] = TOKEN
+                try:
+                    drafts_file = Path(tmp) / "drafts.json"
+                    drafts_file.write_text(json.dumps({
+                        "version": 1,
+                        "pr": 5,
+                        "repo": "acme/widget",
+                        "drafts": [
+                            {"kind": "reply", "threadId": 101, "text": "Done", "status": "resolved"},
+                            {"kind": "new", "path": "/a.c", "line": 3, "iter": 2, "text": "Check"},
+                        ],
+                    }), encoding="utf-8")
+                    args = argparse.Namespace(post=str(drafts_file), api_version="5.0", set_write_pat=False)
+                    fake_stdin = io.StringIO()
+                    fake_stdin.isatty = lambda: True
+                    with um.patch("sys.stdin", fake_stdin), um.patch("builtins.input", return_value="yes"):
+                        post.post_main(args, mock.pr_url)
+                    saved = json.loads(drafts_file.read_text(encoding="utf-8"))
+                    self.assertTrue(all(d.get("posted") for d in saved["drafts"]))
+                    self.assertTrue(mock.gql_resolved[101])
+                finally:
+                    os.environ.pop("GITHUB_TOKEN", None)
+        finally:
+            mock.stop()
+
+
+if __name__ == "__main__":
+    unittest.main()
