@@ -61,7 +61,10 @@ class State:
             self.bundle = pull(self.provider, self.pr_id, self.out, True, self.analysis)
             return
         threads = self.provider.list_threads(self.pr_id, iterations[-1]["id"])
-        b.update(pr=self.provider.get_pr(self.pr_id), threads=threads,
+        pr = self.provider.get_pr(self.pr_id)
+        b.update(pr=pr, threads=threads,
+                 raw_pr=self.provider.raw_pr(pr),
+                 raw_threads=self.provider.raw_threads(threads),
                  views=thread_views(threads))
         if self.analysis is not None:  # builds may have finished since the last look
             b["analysis"] = collect(self.provider, b["pr"], self.pr_id, iterations, b["entries"],

@@ -64,7 +64,7 @@ def comment(*, id, author, created, text):
 
 
 def thread(*, id, status, path="(general)", line=None, end_line=None,
-           side=None, iter=0, comments=None):
+           side=None, iter=0, comments=None, root_comment_id=None, root_author=""):
     return {
         "id": id,
         "status": status,
@@ -74,6 +74,8 @@ def thread(*, id, status, path="(general)", line=None, end_line=None,
         "side": side,
         "iter": iter,
         "comments": list(comments or []),
+        "root_comment_id": root_comment_id,
+        "root_author": root_author or "",
     }
 
 
@@ -150,6 +152,14 @@ class Provider(ABC):
     @abstractmethod
     def file_history(self, paths, branch, days=90, cap=40):
         """Return a common-model file_history dict, or None if unavailable."""
+
+    def raw_pr(self, pr):
+        """Raw provider JSON for pr.json (defaults to the common model)."""
+        return pr
+
+    def raw_threads(self, threads):
+        """Raw provider JSON for threads.json (defaults to the common model)."""
+        return threads
 
     @contextlib.contextmanager
     def soft_auth(self):

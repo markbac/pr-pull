@@ -47,10 +47,10 @@ def describe_draft(d, threads):
     quoted = "\n".join("      > " + line for line in text.splitlines()) if text else ""
     if d["kind"] == "reply":
         t = threads[d["threadId"]]
-        first = t["comments"][0]
+        author = t["comments"][0]["author"] if t.get("comments") else (t.get("root_author") or "unknown")
         head = (f"Reply to thread {t['id']} on {t['path']}"
                 + (f" line {t['line']}" if t["line"] else "")
-                + f" (started by {first['author']})")
+                + f" (started by {author})")
         if d.get("status"):
             head += f", set status to {d['status']}"
         return head + ("\n" + quoted if quoted else "")

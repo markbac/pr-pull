@@ -1,6 +1,7 @@
 """Tests for the common Provider interface, boundary enforcement and AdoProvider."""
 import contextlib
 import io
+import json
 import re
 import tempfile
 import unittest
@@ -219,6 +220,64 @@ class AdoProviderTests(unittest.TestCase):
                 state = server.State(prov, pr_id, out, bundle, analysis=analysis_opts())
                 self.assertTrue(state.data()["live"]["hasWriteToken"])
                 self.assertEqual(state.changes(), [])
+        finally:
+            mock.stop()
+
+    def test_reply_uses_raw_root_comment_id_when_root_was_deleted_and_keeps_filtered_threads(self):
+        mock = MockAdo().start()
+        try:
+            # Root comment (id 1) deleted, reply (id 2) still visible.
+            mock.threads[0]["comments"][0]["isDeleted"] = True
+            mock.threads[0]["comments"].append({
+                "id": 2, "parentCommentId": 1, "author": {"displayName": "Dev"},
+                "content": "Follow-up", "commentType": "text", "publishedDate": "2026-12-01T12:00:00Z",
+            })
+            api, pr_id = make_api(mock)
+            prov = AdoProvider(api)
+            threads = {t["id"]: t for t in prov.list_threads(pr_id, 2)}
+
+            # Thread 7 keeps root_comment_id == 1 even though only comment 2 is visible.
+            self.assertEqual([c["id"] for c in threads[7]["comments"]], [2])
+            self.assertEqual(threads[7]["root_comment_id"], 1)
+            post.post_draft(prov, pr_id, {"kind": "reply", "threadId": 7, "text": "Reply"}, threads)
+            self.assertEqual(mock.log[-1], (
+                "POST", "pullRequests/5/threads/7/comments",
+                {"content": "Reply", "parentCommentId": 1, "commentType": 1},
+            ))
+
+            # Thread 8 (system-only) is hidden from viewer views, but still present for posting.
+            self.assertEqual([v["id"] for v in report.thread_views(list(threads.values()))], [7])
+            self.assertIn(8, threads)
+            desc = post.describe_draft({"kind": "reply", "threadId": 8, "text": "", "status": "closed"}, threads)
+            self.assertIn("Thread 8".lower(), desc.lower())
+            post.post_draft(prov, pr_id, {"kind": "reply", "threadId": 8, "text": "", "status": "closed"}, threads)
+            self.assertEqual(mock.log[-1], ("PATCH", "pullRequests/5/threads/8", {"status": "closed"}))
+        finally:
+            mock.stop()
+
+    def test_pr_json_and_threads_json_preserve_raw_ado_payload(self):
+        mock = MockAdo().start()
+        try:
+            api, pr_id = make_api(mock)
+            prov = AdoProvider(api)
+            with tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp) / "pr"
+                bundle = pull.pull(prov, pr_id, out, True, analysis_opts())
+                pr_json = json.loads((out / "pr.json").read_text(encoding="utf-8"))
+                threads_json = json.loads((out / "threads.json").read_text(encoding="utf-8"))
+                self.assertEqual(pr_json["pullRequestId"], 5)
+                self.assertEqual(pr_json["createdBy"]["displayName"], "Dev")
+                self.assertIn("lastMergeSourceCommit", pr_json)
+                self.assertEqual([t["id"] for t in threads_json], [7, 8])
+                self.assertEqual(threads_json[1]["comments"][0]["commentType"], "system")
+
+                # Refresh also preserves raw JSON in pr.json and threads.json.
+                state = server.State(prov, pr_id, out, bundle, analysis=analysis_opts())
+                state.refresh()
+                pr_json2 = json.loads((out / "pr.json").read_text(encoding="utf-8"))
+                threads_json2 = json.loads((out / "threads.json").read_text(encoding="utf-8"))
+                self.assertEqual(pr_json2["pullRequestId"], 5)
+                self.assertEqual([t["id"] for t in threads_json2], [7, 8])
         finally:
             mock.stop()
 

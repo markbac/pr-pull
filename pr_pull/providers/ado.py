@@ -253,6 +253,10 @@ def _adapt_iteration(raw):
 
 
 def _adapt_thread(raw, latest_iter):
+    raw_comments = raw.get("comments") or []
+    first_raw = raw_comments[0] if raw_comments else {}
+    root_comment_id = first_raw.get("id")
+    root_author = (first_raw.get("author") or {}).get("displayName", "")
     comments = [
         make_comment(
             id=c.get("id"),
@@ -260,11 +264,9 @@ def _adapt_thread(raw, latest_iter):
             created=c.get("publishedDate", ""),
             text=c["content"],
         )
-        for c in raw.get("comments", [])
+        for c in raw_comments
         if c.get("commentType") != "system" and not c.get("isDeleted") and c.get("content")
     ]
-    if not comments:
-        return None
     ctx = raw.get("threadContext") or {}
     prc = raw.get("pullRequestThreadContext") or {}
     track_ctx = prc.get("trackingCriteria") or {}
@@ -284,6 +286,8 @@ def _adapt_thread(raw, latest_iter):
         side="right" if right else ("left" if left else None),
         iter=it,
         comments=comments,
+        root_comment_id=root_comment_id,
+        root_author=root_author,
     )
 
 
@@ -326,6 +330,8 @@ class AdoProvider(Provider):
         else:
             self.repo_label = ""
         self._repo_id = None
+        self._raw_pr = None
+        self._raw_threads = None
 
     @classmethod
     def open(cls, target, base_repo=None, *, api_version="5.0", force_new_pat=False, write=False):
@@ -363,6 +369,7 @@ class AdoProvider(Provider):
 
     def get_pr(self, pr_id):
         raw = self.api.json(f"pullRequests/{pr_id}")
+        self._raw_pr = raw
         self._repo_id = (raw.get("repository") or {}).get("id")
         return _adapt_pr(raw)
 
@@ -401,12 +408,14 @@ class AdoProvider(Provider):
 
     def list_threads(self, pr_id, latest_iter=0):
         raw = self.api.json(f"pullRequests/{pr_id}/threads")["value"]
-        out = []
-        for t in raw:
-            adapted = _adapt_thread(t, latest_iter)
-            if adapted is not None:
-                out.append(adapted)
-        return out
+        self._raw_threads = raw
+        return [_adapt_thread(t, latest_iter) for t in raw]
+
+    def raw_pr(self, pr):
+        return self._raw_pr if self._raw_pr is not None else pr
+
+    def raw_threads(self, threads):
+        return self._raw_threads if self._raw_threads is not None else threads
 
     def post_comment(self, pr_id, draft):
         body = {"comments": [{"parentCommentId": 0, "content": draft["text"], "commentType": 1}],
@@ -429,7 +438,10 @@ class AdoProvider(Provider):
         self.api.send("POST", f"pullRequests/{pr_id}/threads", body)
 
     def post_reply(self, pr_id, thread_obj, text):
-        root = thread_obj["comments"][0]["id"]
+        root = thread_obj.get("root_comment_id")
+        if root is None:
+            comments = thread_obj.get("comments") or []
+            root = comments[0]["id"] if comments else 0
         self.api.send("POST", f"pullRequests/{pr_id}/threads/{thread_obj['id']}/comments",
                       {"content": text, "parentCommentId": root, "commentType": 1})
 
