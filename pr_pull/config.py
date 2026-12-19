@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 
-_SETTINGS_FILES = ("tokens.json", "repos.json")
+_SETTINGS_FILES = ("tokens.json", "repos.json", ".pr_pull.json")
 
 
 def _migrate_settings(old_dir, new_dir):
