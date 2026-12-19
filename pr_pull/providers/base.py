@@ -167,6 +167,11 @@ class Provider(ABC):
         """While active, auth refusals must not prompt for or replace saved tokens."""
         yield
 
+    @contextlib.contextmanager
+    def post_session(self, pr_id):
+        """Optional batch context around posting multiple drafts to avoid redundant lookups."""
+        yield
+
     def set_web_mode(self):
         """Switch to non-interactive web mode so rejected tokens raise PostError."""
 

@@ -179,6 +179,7 @@ class MockGitHub:
         self.annotations = copy.deepcopy(ANNOTATIONS)
         self.rate_limit = None  # optional (code, headers_dict) to simulate rate limiting
         self.runs_queries = []
+        self.commits_requests = 0
         self.log = []
         self.gql_log = []
         self.artifact_requests = []
@@ -255,6 +256,8 @@ class MockGitHub:
                 if ep == "pulls/5/reviews":
                     return self.reply(body=mock.reviews)
                 if ep == "pulls/5/commits":
+                    if q.get("page", ["1"])[0] == "1":
+                        mock.commits_requests += 1
                     return self._paged_list(mock.commits, q, ep)
                 if ep == "pulls/5/files":
                     return self._paged_list(mock.pr_files, q, ep)

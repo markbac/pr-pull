@@ -60,6 +60,7 @@ _LINK_NEXT_RE = re.compile(r'<([^>]+)>;\s*rel="next"')
 _HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 _COMMIT_API_LIMIT = 250
 _COMPARE_FILES_LIMIT = 300
+_BUILD_COMMIT_LIMIT = 20
 
 _THREADS_QUERY = """
 query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
@@ -572,6 +573,7 @@ class GitHubProvider(Provider):
         self._patches = {}         # commit_sha -> {rel_path: patch_text}
         self._gql_threads = {}     # root_comment_id -> {node_id, resolved, outdated}
         self._build_meta = {}      # build_id -> {"kind": "workflow"|"checks", ...}
+        self._in_post_session = False
 
     @classmethod
     def open(cls, target, base_repo=None, *, api_version=None, force_new_pat=False, write=False):
@@ -742,7 +744,17 @@ class GitHubProvider(Provider):
     def raw_threads(self, threads):
         return self._raw_threads if self._raw_threads is not None else threads
 
-    def _patch_for(self, pr_id, commit_sha, rel_path):
+    @contextlib.contextmanager
+    def post_session(self, pr_id):
+        """Refresh the PR's commits once for a batch of drafts instead of per draft."""
+        self.list_iterations(pr_id)
+        self._in_post_session = True
+        try:
+            yield
+        finally:
+            self._in_post_session = False
+
+    def _ensure_patches(self, pr_id, commit_sha):
         if commit_sha not in self._patches:
             if commit_sha == self._head_sha or (
                 self._commits and commit_sha == self._commits.get(max(self._commits))
@@ -753,35 +765,41 @@ class GitHubProvider(Provider):
                 comp = self.api.json(f"compare/{base}..{commit_sha}", missing_ok=True)
                 files = (comp.get("files") or []) if isinstance(comp, dict) else []
             self._record_patches(commit_sha, files)
-        return (self._patches.get(commit_sha) or {}).get(rel_path)
+        return self._patches.get(commit_sha) or {}
 
     def post_comment(self, pr_id, draft):
         if not draft.get("path"):
             self.api.send("POST", f"issues/{pr_id}/comments", {"body": draft["text"]})
             return
-        # Always verify against the current PR commits so a force-push never posts to the wrong commit.
-        self.list_iterations(pr_id)
+        # Refresh commits once per post session (or on standalone calls) so force-pushes are caught.
+        if not self._in_post_session:
+            self.list_iterations(pr_id)
         wanted_sha = draft.get("commit")
-        if wanted_sha:
-            if wanted_sha not in self._commit_to_iter:
-                raise PostError(
-                    f"Commit {wanted_sha[:8]} is no longer in this PR (force-pushed or rebased); "
-                    "pull updates and re-draft."
-                )
-            sha = wanted_sha
-        else:
-            it_id = draft.get("iter")
-            sha = self._commits.get(it_id)
-            if not sha:
-                raise PostError(f"Iteration {it_id} is no longer in this PR; pull updates and re-draft.")
+        if not wanted_sha:
+            raise PostError(
+                f"Draft on '{draft['path']}' has no commit SHA (saved by an older viewer); "
+                "re-draft it after pulling so it cannot land on the wrong commit after a force-push."
+            )
+        if wanted_sha not in self._commit_to_iter:
+            raise PostError(
+                f"Commit {wanted_sha[:8]} is no longer in this PR (force-pushed or rebased); "
+                "pull updates and re-draft."
+            )
+        sha = wanted_sha
         rel = draft["path"].lstrip("/")
+        patches = self._ensure_patches(pr_id, sha)
+        if rel not in patches:
+            raise PostError(
+                f"File '{draft['path']}' is not changed in this PR at commit {sha[:8]} "
+                "(GitHub only allows review comments on files changed by the PR)."
+            )
         body = {"body": draft["text"], "commit_id": sha, "path": rel}
         line = draft.get("line")
         end_line = draft.get("endLine")
         if line:
-            patch = self._patch_for(pr_id, sha, rel)
+            patch = patches[rel]
             in_diff = True
-            if patch is not None:
+            if patch:
                 diff_lines = _diff_right_lines(patch)
                 targets = (line, end_line) if (end_line and end_line > line) else (line,)
                 in_diff = all(ln in diff_lines for ln in targets)
@@ -826,9 +844,13 @@ class GitHubProvider(Provider):
         self._build_meta = {}
         found, seen = [], set()
 
-        # 1. Actions workflow runs queried per commit SHA (newest first, any trigger event)
-        #    so busy repos and push-triggered workflows are never missed.
-        for it in reversed(iterations):
+        # 1. Actions workflow runs queried per commit SHA (newest commits first, capped at
+        #    _BUILD_COMMIT_LIMIT so long PRs don't fire 100+ requests; any trigger event).
+        recent = iterations[-_BUILD_COMMIT_LIMIT:]
+        if len(iterations) > _BUILD_COMMIT_LIMIT:
+            print(f"  note: checking workflow runs for the newest {_BUILD_COMMIT_LIMIT} of "
+                  f"{len(iterations)} commits", file=sys.stderr)
+        for it in reversed(recent):
             sha = it.get("commit") or ""
             if not sha:
                 continue

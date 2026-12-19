@@ -155,12 +155,20 @@ class GitHubPullAndAnalysis(unittest.TestCase):
 
 
 class GitHubEdgeCases(unittest.TestCase):
-    def test_force_push_refuses_posting_to_stale_commit_sha(self):
+    def test_force_push_and_older_draft_without_commit_sha_are_refused(self):
         mock = MockGitHub().start()
         try:
             prov, pr_num = make_github_provider(mock)
             prov.list_iterations(pr_num)
-            # Draft captured SHA["c2"] before a force-push replaced the commit list.
+
+            # 1. Older saved draft with no commit SHA is refused cleanly.
+            old_draft = {"kind": "new", "path": "/a.c", "line": 2, "iter": 2, "text": "Old"}
+            with self.assertRaises(GH.PostError) as ctx_old:
+                prov.post_comment(pr_num, old_draft)
+            self.assertIn("no commit SHA", str(ctx_old.exception))
+            self.assertEqual(mock.log, [])
+
+            # 2. Draft captured SHA["c2"] before a force-push replaced the commit list.
             draft = {"kind": "new", "path": "/a.c", "line": 2, "iter": 2, "commit": SHA["c2"], "text": "Wait"}
             new_sha = "9" * 40
             mock.commits = [
@@ -170,6 +178,38 @@ class GitHubEdgeCases(unittest.TestCase):
                 prov.post_comment(pr_num, draft)
             self.assertIn("no longer in this PR", str(ctx.exception))
             self.assertEqual(mock.log, [])
+        finally:
+            mock.stop()
+
+    def test_draft_on_untouched_file_gives_clear_error(self):
+        mock = MockGitHub().start()
+        try:
+            prov, pr_num = make_github_provider(mock)
+            prov.get_pr(pr_num)
+            prov.list_iterations(pr_num)
+            with self.assertRaises(GH.PostError) as ctx:
+                prov.post_comment(pr_num, {
+                    "kind": "new", "path": "/untouched.c", "line": 1, "iter": 2,
+                    "commit": SHA["c2"], "text": "Note",
+                })
+            self.assertIn("not changed in this PR", str(ctx.exception))
+            self.assertEqual(mock.log, [])
+        finally:
+            mock.stop()
+
+    def test_build_lookup_caps_at_newest_20_commits(self):
+        mock = MockGitHub().start()
+        try:
+            prov, pr_num = make_github_provider(mock)
+            pr = prov.get_pr(pr_num)
+            many = [{"id": i, "commit": f"{i:040x}"} for i in range(1, 26)]
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                prov.list_builds(pr_num, pr, many)
+            self.assertEqual(len(mock.runs_queries), 20)
+            self.assertEqual(mock.runs_queries[0]["head_sha"], f"{25:040x}")
+            self.assertEqual(mock.runs_queries[-1]["head_sha"], f"{6:040x}")
+            self.assertIn("newest 20 of 25 commits", err.getvalue())
         finally:
             mock.stop()
 
@@ -293,13 +333,17 @@ class GitHubServeAndPost(unittest.TestCase):
 
         drafts = [
             {"kind": "reply", "threadId": 101, "text": "Fixed it", "status": "resolved"},
-            {"kind": "new", "path": "/a.c", "line": 2, "endLine": 3, "iter": 2, "text": "Range note"},
+            {"kind": "new", "path": "/a.c", "line": 2, "endLine": 3, "iter": 2, "commit": SHA["c2"], "text": "Range note"},
+            {"kind": "new", "path": "/a.c", "line": 1, "iter": 2, "commit": SHA["c2"], "text": "Second inline note"},
             {"kind": "new", "path": None, "text": "General PR note"},
         ]
+        before_commits = self.mock.commits_requests
         code, body = self.request("/api/post", "POST", {"drafts": drafts}, h)
         self.assertEqual(code, 200, body)
         res = json.loads(body)["results"]
         self.assertTrue(all(r["ok"] for r in res), res)
+        # Multiple inline drafts in one batch refresh the PR commit list only once (plus 1 in refresh()).
+        self.assertEqual(self.mock.commits_requests - before_commits, 2)
 
         # Reply via REST, resolve via GraphQL, multi-line comment via REST, general comment via issues API.
         self.assertIn(("POST", "pulls/5/comments/101/replies", {"body": "Fixed it"}), self.mock.log)
@@ -341,17 +385,20 @@ class GitHubServeAndPost(unittest.TestCase):
                         "repo": "acme/widget",
                         "drafts": [
                             {"kind": "reply", "threadId": 101, "text": "Done", "status": "resolved"},
-                            {"kind": "new", "path": "/a.c", "line": 3, "iter": 2, "text": "Check"},
+                            {"kind": "new", "path": "/a.c", "line": 3, "iter": 2, "commit": SHA["c2"], "text": "Check"},
+                            {"kind": "new", "path": "/a.c", "line": 1, "iter": 2, "commit": SHA["c2"], "text": "Check 2"},
                         ],
                     }), encoding="utf-8")
                     args = argparse.Namespace(post=str(drafts_file), api_version="5.0", set_write_pat=False)
                     fake_stdin = io.StringIO()
                     fake_stdin.isatty = lambda: True
                     with um.patch("sys.stdin", fake_stdin), um.patch("builtins.input", return_value="yes"):
-                        post.post_main(args, mock.pr_url)
+                        post.post_main(args, mock.mr_url if hasattr(mock, "mr_url") else mock.pr_url)
                     saved = json.loads(drafts_file.read_text(encoding="utf-8"))
                     self.assertTrue(all(d.get("posted") for d in saved["drafts"]))
                     self.assertTrue(mock.gql_resolved[101])
+                    # Two inline drafts in one post_main call fetched commits only once.
+                    self.assertEqual(mock.commits_requests, 1)
                 finally:
                     os.environ.pop("GITHUB_TOKEN", None)
         finally:

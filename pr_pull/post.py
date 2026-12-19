@@ -111,18 +111,19 @@ def post_main(args, target, base_repo=None):
         sys.exit("Cancelled. Nothing was posted.")
 
     failed = 0
-    for n, d in enumerate(pending, 1):
-        try:
-            post_draft(provider, pr_id, d, threads)
-            d["posted"] = True
-            Path(args.post).write_text(json.dumps(data, indent=2), encoding="utf-8")
-            print(f"{n}. posted")
-        except PostError as e:
-            failed += 1
-            print(f"{n}. FAILED: {e}", file=sys.stderr)
-            if getattr(e, "partial", False):
-                d["text"] = ""  # the comment went up; only the status is left to retry
+    with provider.post_session(pr_id):
+        for n, d in enumerate(pending, 1):
+            try:
+                post_draft(provider, pr_id, d, threads)
+                d["posted"] = True
                 Path(args.post).write_text(json.dumps(data, indent=2), encoding="utf-8")
+                print(f"{n}. posted")
+            except PostError as e:
+                failed += 1
+                print(f"{n}. FAILED: {e}", file=sys.stderr)
+                if getattr(e, "partial", False):
+                    d["text"] = ""  # the comment went up; only the status is left to retry
+                    Path(args.post).write_text(json.dumps(data, indent=2), encoding="utf-8")
     print(f"Done: {len(pending) - failed} posted, {failed} failed. "
           "Posted drafts are marked in the file and skipped if you run it again.")
 
