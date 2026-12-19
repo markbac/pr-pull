@@ -186,32 +186,41 @@ def apply_cli_overrides(cfg, *, step=None, artifact=None):
     return out
 
 
-def discover_config(provider, head_commit="", *, config_path=None, settings_dir=None,
-                    step_override=None, artifact_override=None):
+def discover_config(provider, base_commit="", *, head_commit="", config_path=None,
+                    settings_dir=None, step_override=None, artifact_override=None):
     """Locate, load, validate and apply CLI overrides to the static analysis config.
 
     Search order:
-      1. Explicit `config_path` (--analysis-config).
-      2. `/.pr_pull.json` in the reviewed repository at `head_commit`.
+      1. Explicit `config_path` (--analysis-config). Errors here raise AnalysisConfigError.
+      2. `/.pr_pull.json` in the reviewed repository at `base_commit` (never the untrusted PR head).
+         If `head_commit` differs from `base_commit`, a warning is recorded on the config.
       3. `.pr_pull.json` in the user settings folder (%APPDATA%\\pr_pull\\ or ~/.config/pr_pull/).
       4. Built-in defaults.
     """
     provider_name = getattr(provider, "name", "") or "ado"
+    warnings = []
     if config_path is not None:
         sections = load_config_file(config_path)
         cfg = select_provider_config(sections, provider_name, str(Path(config_path)))
     else:
         cfg = None
-        if provider is not None and head_commit:
-            raw = provider.read_file("/" + CONFIG_FILENAME, head_commit)
-            if raw is not None:
-                source = f"/{CONFIG_FILENAME} in repo"
+        base_raw = None
+        if provider is not None and base_commit:
+            base_raw = provider.read_file("/" + CONFIG_FILENAME, base_commit)
+            if base_raw is not None:
+                source = f"/{CONFIG_FILENAME} in repo (base)"
                 try:
-                    text = raw.decode("utf-8")
+                    text = base_raw.decode("utf-8")
                 except UnicodeDecodeError as e:
                     raise AnalysisConfigError(f"{source}: file is not valid UTF-8 ({e}).") from e
                 sections = parse_config_text(text, source=source)
                 cfg = select_provider_config(sections, provider_name, source)
+        if provider is not None and head_commit and head_commit != base_commit:
+            head_raw = provider.read_file("/" + CONFIG_FILENAME, head_commit)
+            if head_raw != base_raw:
+                warnings.append(
+                    f"this PR changes /{CONFIG_FILENAME}; ignoring the PR version and using the base/target version"
+                )
         if cfg is None:
             if settings_dir is None:
                 from .config import config_dir
@@ -222,7 +231,11 @@ def discover_config(provider, head_commit="", *, config_path=None, settings_dir=
                 cfg = select_provider_config(sections, provider_name, str(user_file))
             else:
                 cfg = default_config(provider_name)
-    return apply_cli_overrides(cfg, step=step_override, artifact=artifact_override)
+    out = apply_cli_overrides(cfg, step=step_override, artifact=artifact_override)
+    if warnings:
+        out["warnings"] = warnings
+        out["source"] = f"{out['source']} ({'; '.join(warnings)})"
+    return out
 
 
 # ---- matching helpers ----
@@ -265,11 +278,14 @@ def format_config(cfg):
 
     pipe_label = "Workflows" if cfg.get("provider") == "github" else "Pipelines"
     step_label = "Steps" if cfg.get("provider") == "ado" else "Jobs"
+    steps_val = fmt_list(cfg.get("steps"))
+    if cfg.get("provider") == "gitlab" and cfg.get("steps") is None:
+        steps_val = "failed/warning jobs only (set jobs in .pr_pull.json or --analysis-step for passing jobs)"
     lines = [
         f"Analysis config (provider: {cfg.get('provider', 'unknown')})",
         f"  Source: {cfg.get('source', 'unknown')}",
         f"  {pipe_label}: {fmt_list(cfg.get('pipelines'))}",
-        f"  {step_label}: {fmt_list(cfg.get('steps'))}",
+        f"  {step_label}: {steps_val}",
     ]
     arts = cfg.get("artifacts") or []
     if not arts:

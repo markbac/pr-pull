@@ -101,12 +101,14 @@ When no config file exists, `pr_pull` reads warnings from every pipeline and ste
 
 To control which pipelines, steps and artifacts are read, add a `.pr_pull.json` file. It is looked up in this order:
 
-1. `--analysis-config FILE` on the command line
-2. `/.pr_pull.json` at the root of the reviewed repository (at the PR's head commit)
+1. `--analysis-config FILE` on the command line (invalid files fail immediately)
+2. `/.pr_pull.json` at the root of the reviewed repository on the **base/target commit** (never the PR head, so a PR cannot disable its own checks; a note is shown if the PR modifies it)
 3. `%APPDATA%\pr_pull\.pr_pull.json` (or `~/.config/pr_pull/.pr_pull.json`)
-4. Built-in defaults
+4. Built-in defaults (also used as a fallback with a warning if a repo or settings `.pr_pull.json` has an error)
 
 `--analysis-step REGEX` and `--analysis-artifact REGEX` still work and override the corresponding settings from the file. Run `--analysis-info` to see the active config, where it was loaded from, and which pipelines and artifacts on the PR match.
+
+On GitLab, job logs are capped at 4 MB and only failed/warning jobs have their logs downloaded by default (set `"jobs"` in `.pr_pull.json` or pass `--analysis-step` to read passing job logs). Standard `artifacts:reports:codequality` reports are not exposed on GitLab's archive API, so list the report file under `artifacts:paths` in `.gitlab-ci.yml` as well if you want `pr_pull` to download it.
 
 Example `.pr_pull.json`:
 

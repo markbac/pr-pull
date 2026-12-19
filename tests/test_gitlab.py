@@ -1,5 +1,6 @@
 """Unit and end-to-end tests for the GitLab provider against the fake GitLab server."""
 import argparse
+import contextlib
 import io
 import json
 import os
@@ -61,8 +62,10 @@ class GitLabPullAndAnalysis(unittest.TestCase):
         cls.prov, cls.mr_iid = make_gitlab_provider(cls.mock)
         cls.tmp = tempfile.TemporaryDirectory()
         cls.out = Path(cls.tmp.name) / "pr"
-        with isolated_settings():
+        cls.stderr = io.StringIO()
+        with isolated_settings(), contextlib.redirect_stderr(cls.stderr):
             cls.bundle = pull(cls.prov, cls.mr_iid, cls.out, True, analysis.make_analysis_opts())
+        cls.initial_traces = list(cls.mock.trace_requests)
 
     @classmethod
     def tearDownClass(cls):
@@ -78,6 +81,8 @@ class GitLabPullAndAnalysis(unittest.TestCase):
         # Versions returned newest-first by GitLab must be ordered oldest-first as iter 1, 2.
         self.assertEqual([(i["id"], i["commit"]) for i in self.bundle["iterations"]],
                          [(1, SHA["c1"]), (2, SHA["c2"])])
+        # repository/compare must pass straight=true for direct version-to-version diffing.
+        self.assertTrue(any(q["straight"] == "true" for q in self.mock.compare_queries))
         # Approvals appear as reviewers.
         self.assertEqual(self.bundle["pr"]["reviewers"], [
             {"name": "Rev", "vote": "approved", "required": False},
@@ -89,15 +94,28 @@ class GitLabPullAndAnalysis(unittest.TestCase):
         self.assertEqual((v["id"], v["path"], v["line"], v["side"], v["iter"], v["status"]),
                          ("d1a2b3c4d5e6", "/a.c", 2, "right", 1, "unresolved"))
 
-    def test_static_analysis_from_job_logs_artifacts_and_codequality(self):
+    def test_static_analysis_logs_opt_in_codequality_and_report_only_note(self):
         a = self.bundle["analysis"]
         tools = {f["tool"] for f in a["findings"]}
         self.assertIn("Code Quality", tools)
         self.assertIn("GLTool", tools)
+        # Failed job 9001 log was read by default; passing job 9002 log was NOT downloaded by default.
+        self.assertIn(9001, self.initial_traces)
+        self.assertNotIn(9002, self.initial_traces)
         self.assertTrue(any("job static-analysis" in f["src"] for f in a["findings"]))
+        self.assertFalse(any("job package" in f["src"] for f in a["findings"]))
+        # Report-only job 9003 produced a clear stderr hint about artifacts:paths.
+        self.assertIn("code-quality-only", self.stderr.getvalue())
+        self.assertIn("artifacts:paths", self.stderr.getvalue())
         mapped = {f["path"] for f in a["findings"] if f["path"]}
         self.assertEqual(mapped, {"/a.c", "/n.py"})
         self.assertEqual([b["iter"] for b in a["builds"]], [2, 1])
+
+        # --analysis-info also reports the report-only job clearly.
+        buf = io.StringIO()
+        with isolated_settings(), contextlib.redirect_stdout(buf):
+            analysis.info(self.prov, self.bundle["pr"], self.mr_iid, self.bundle["iterations"])
+        self.assertIn("[report only; add to artifacts:paths to download]", buf.getvalue())
 
     def test_token_is_never_sent_to_redirected_artifact_host(self):
         self.assertGreaterEqual(len(self.mock.artifact_requests), 1)
@@ -116,25 +134,131 @@ class GitLabPullAndAnalysis(unittest.TestCase):
         write_html(self.out, self.bundle["pr"], self.bundle["iterations"], self.bundle["entries"],
                    self.bundle["history"], self.bundle["views"], self.prov.repo_label)
         self.assertTrue((self.out / "review.html").exists())
-        # Raw pr.json and threads.json preserve GitLab payloads.
         raw_pr = json.loads((self.out / "pr.json").read_text(encoding="utf-8"))
         raw_threads = json.loads((self.out / "threads.json").read_text(encoding="utf-8"))
         self.assertEqual(raw_pr["iid"], 5)
         self.assertEqual(len(raw_threads), 2)
 
-    def test_config_file_filters_gitlab_jobs_and_artifacts(self):
+    def test_config_file_in_base_commit_enables_passing_job_logs_and_filters_artifacts(self):
         cfg = json.dumps({
             "gitlab": {
-                "jobs": [],
+                "jobs": ["package"],
                 "artifacts": [{"name": "static-analysis", "parser": "codequality"}],
             }
         }).encode("utf-8")
         with isolated_settings(), tempfile.TemporaryDirectory() as tmp:
-            with um.patch.dict(self.mock.files, {(SHA["c2"], ".pr_pull.json"): cfg}):
+            with um.patch.dict(self.mock.files, {(SHA["base"], ".pr_pull.json"): cfg}):
                 res = analysis.collect(self.prov, self.bundle["pr"], self.mr_iid,
                                        self.bundle["iterations"], self.bundle["entries"],
                                        analysis.make_analysis_opts(), Path(tmp))
-                self.assertEqual({f["tool"] for f in res["findings"]}, {"Code Quality"})
+                # Explicit jobs=["package"] read passing job 9002's log + codequality artifact.
+                self.assertTrue(any("job package" in f["src"] for f in res["findings"]))
+                self.assertIn("Code Quality", {f["tool"] for f in res["findings"]})
+                self.assertNotIn("GLTool", {f["tool"] for f in res["findings"]})
+
+
+class GitLabEdgeCasesAndSecurity(unittest.TestCase):
+    def test_malicious_job_name_cannot_write_outside_analysis_dir(self):
+        mock = MockGitLab().start()
+        try:
+            mock.jobs[502] = [{
+                "id": 9999,
+                "name": "../../../../../tmp/pwn-static-analysis",
+                "stage": "test",
+                "status": "success",
+                "artifacts_file": {"filename": "artifacts.zip"},
+                "artifacts": [{"file_type": "archive", "filename": "artifacts.zip"}],
+            }]
+            prov, mr_iid = make_gitlab_provider(mock)
+            pr = prov.get_pr(mr_iid)
+            iterations = prov.list_iterations(mr_iid)
+            entries = prov.list_changes(mr_iid, iterations[-1]["id"])
+            with isolated_settings(), tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp) / "pr"
+                analysis.collect(prov, pr, mr_iid, iterations, entries, analysis.make_analysis_opts(), out)
+                adir = out / "analysis"
+                written = [p for p in adir.rglob("*") if p.is_file()]
+                self.assertTrue(any("job-9999" in str(p) for p in written))
+                self.assertTrue(all(p.resolve().is_relative_to(adir.resolve()) for p in written))
+        finally:
+            mock.stop()
+
+    def test_oversized_job_trace_is_skipped_cleanly(self):
+        mock = MockGitLab().start()
+        try:
+            mock.traces[9001] = b"x" * 2048
+            prov, mr_iid = make_gitlab_provider(mock)
+            pr = prov.get_pr(mr_iid)
+            iterations = prov.list_iterations(mr_iid)
+            entries = prov.list_changes(mr_iid, iterations[-1]["id"])
+            err = io.StringIO()
+            with isolated_settings(), tempfile.TemporaryDirectory() as tmp, \
+                    um.patch.object(GL, "MAX_TRACE_BYTES", 512), \
+                    contextlib.redirect_stderr(err):
+                res = analysis.collect(prov, pr, mr_iid, iterations, entries,
+                                       analysis.make_analysis_opts(), Path(tmp))
+            self.assertIn("log skipped", err.getvalue())
+            self.assertIsNotNone(res)
+        finally:
+            mock.stop()
+
+    def test_force_push_rebase_uses_straight_compare(self):
+        mock = MockGitLab().start()
+        try:
+            # Non-ancestor previous head: three-dot compare would miss reverted.c, straight=true returns it.
+            mock.compare_diffs[(SHA["c1"], SHA["c2"])] = [
+                {"old_path": "reverted.c", "new_path": "reverted.c",
+                 "new_file": False, "deleted_file": False, "renamed_file": False}
+            ]
+            mock.compare_diffs[(SHA["c1"], SHA["c2"], "three-dot")] = []
+            prov, mr_iid = make_gitlab_provider(mock)
+            prov.list_iterations(mr_iid)
+            changes = prov.list_changes(mr_iid, 2, compare_to=1)
+            self.assertEqual([c["path"] for c in changes], ["/reverted.c"])
+            self.assertEqual(mock.compare_queries[-1]["straight"], "true")
+        finally:
+            mock.stop()
+
+    def test_line_comment_positions_cover_context_renamed_and_multiline(self):
+        mock = MockGitLab().start()
+        try:
+            mock.version_diffs[20].append({
+                "old_path": "old_name.c",
+                "new_path": "new_name.c",
+                "new_file": False,
+                "deleted_file": False,
+                "renamed_file": True,
+                "diff": "@@ -1,3 +1,4 @@\n line1\n+added2\n line3\n line4\n",
+            })
+            prov, mr_iid = make_gitlab_provider(mock)
+            prov.list_iterations(mr_iid)
+
+            # 1. Context (unchanged) line on renamed file -> old_path != new_path AND both old_line & new_line.
+            prov.post_comment(mr_iid, {"kind": "new", "path": "/new_name.c", "line": 3, "iter": 2, "text": "ctx"})
+            pos_ctx = mock.log[-1][2]["position"]
+            self.assertEqual(pos_ctx["old_path"], "old_name.c")
+            self.assertEqual(pos_ctx["new_path"], "new_name.c")
+            self.assertEqual(pos_ctx["new_line"], 3)
+            self.assertEqual(pos_ctx["old_line"], 2)
+
+            # 2. Added line -> new_line only (no old_line).
+            prov.post_comment(mr_iid, {"kind": "new", "path": "/new_name.c", "line": 2, "iter": 2, "text": "added"})
+            pos_add = mock.log[-1][2]["position"]
+            self.assertEqual(pos_add["new_line"], 2)
+            self.assertNotIn("old_line", pos_add)
+
+            # 3. Multi-line range (line 2..3) -> line_range with start (added) and end (context).
+            prov.post_comment(mr_iid, {"kind": "new", "path": "/new_name.c", "line": 2, "endLine": 3, "iter": 2, "text": "range"})
+            pos_rng = mock.log[-1][2]["position"]
+            self.assertEqual(pos_rng["new_line"], 3)
+            self.assertEqual(pos_rng["old_line"], 2)
+            self.assertIn("line_range", pos_rng)
+            self.assertEqual(pos_rng["line_range"]["start"]["new_line"], 2)
+            self.assertEqual(pos_rng["line_range"]["start"]["type"], "new")
+            self.assertEqual(pos_rng["line_range"]["end"]["new_line"], 3)
+            self.assertEqual(pos_rng["line_range"]["end"]["old_line"], 2)
+        finally:
+            mock.stop()
 
 
 class GitLabServeAndPost(unittest.TestCase):
@@ -184,7 +308,6 @@ class GitLabServeAndPost(unittest.TestCase):
         res = json.loads(body)["results"]
         self.assertTrue(all(r["ok"] for r in res), res)
 
-        # Verify GitLab API calls: reply note, PUT resolved=True, positioned discussion with SHAs, general discussion.
         self.assertIn(("POST", "merge_requests/5/discussions/d1a2b3c4d5e6/notes", {"body": "Fixed"}), self.mock.log)
         self.assertIn(("PUT", "merge_requests/5/discussions/d1a2b3c4d5e6", {"resolved": True}), self.mock.log)
         pos_calls = [b for m, ep, b in self.mock.log if m == "POST" and ep == "merge_requests/5/discussions" and "position" in b]
@@ -199,7 +322,6 @@ class GitLabServeAndPost(unittest.TestCase):
             "new_line": 3,
         })
 
-        # Simulate upstream change and verify /api/changes + /api/refresh detect it.
         self.assertEqual(self.state.changes(), [])
         self.mock.mr["state"] = "merged"
         code, body = self.request("/api/changes", "POST", {}, h)

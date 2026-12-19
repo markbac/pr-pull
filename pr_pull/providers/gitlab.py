@@ -2,8 +2,10 @@
 import contextlib
 from datetime import datetime, timedelta, timezone
 import getpass
+import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -30,6 +32,8 @@ from .base import (
 )
 
 STATUSES = frozenset({"resolved", "unresolved"})
+MAX_TRACE_BYTES = 4 << 20  # cap GitLab job log downloads at 4 MB
+_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
 
 def is_gitlab_url(url):
@@ -382,6 +386,60 @@ def _adapt_discussion(raw, versions_by_head, latest_iter):
     )
 
 
+def _diff_line_info(diff_text, target_line, *, new_file=False):
+    """Map a 1-based new-file line number using a unified diff patch.
+
+    Returns (kind, old_line, old_code) where:
+      - kind is 'new' (added line; old_line is None) or 'ctx' (unchanged line; old_line is int)
+      - old_code is the old-side line number used in GitLab's line_code hash
+    """
+    if new_file:
+        return "new", None, 0
+    if not diff_text:
+        return "new", None, target_line
+    delta = 0
+    old_ln = new_ln = 0
+    in_hunk = False
+    for raw in diff_text.splitlines():
+        m = _HUNK_RE.match(raw)
+        if m:
+            hunk_old, hunk_new = int(m.group(1)), int(m.group(2))
+            if target_line < hunk_new:
+                mapped = max(1, target_line - delta)
+                return "ctx", mapped, mapped
+            old_ln, new_ln = hunk_old, hunk_new
+            in_hunk = True
+            continue
+        if not in_hunk:
+            continue
+        if raw.startswith("+"):
+            if new_ln == target_line:
+                return "new", None, old_ln
+            new_ln += 1
+            delta += 1
+        elif raw.startswith("-"):
+            old_ln += 1
+            delta -= 1
+        elif raw.startswith("\\"):
+            continue
+        else:
+            if new_ln == target_line:
+                return "ctx", old_ln, old_ln
+            old_ln += 1
+            new_ln += 1
+    mapped = max(1, target_line - delta)
+    return "ctx", mapped, mapped
+
+
+def _line_ref(file_hash, kind, old_ln, old_code, new_ln):
+    return {
+        "line_code": f"{file_hash}_{old_code}_{new_ln}",
+        "type": "new" if kind == "new" else None,
+        "old_line": old_ln,
+        "new_line": new_ln,
+    }
+
+
 def _ts(text):
     try:
         return datetime.strptime((text or "")[:19], "%Y-%m-%dT%H:%M:%S")
@@ -418,6 +476,7 @@ class GitLabProvider(Provider):
         self._raw_threads = None
         self._versions = {}       # iter_id -> {version_id, base_sha, start_sha, head_sha}
         self._versions_by_head = {}  # head_sha -> iter_id
+        self._version_diffs = {}  # iter_id -> raw GitLab diff dicts
 
     @classmethod
     def open(cls, target, base_repo=None, *, api_version=None, force_new_pat=False, write=False):
@@ -454,6 +513,7 @@ class GitLabProvider(Provider):
         ordered = list(reversed(raw_versions))
         self._versions = {}
         self._versions_by_head = {}
+        self._version_diffs = {}
         out = []
         for idx, v in enumerate(ordered, start=1):
             base_sha = v.get("base_commit_sha") or v.get("start_commit_sha") or ""
@@ -480,20 +540,29 @@ class GitLabProvider(Provider):
         if not self._versions:
             self.list_iterations(pr_id)
 
+    def _get_version_diffs(self, pr_id, iteration_id):
+        if iteration_id not in self._version_diffs:
+            cur = self._versions.get(iteration_id)
+            if not cur:
+                return []
+            detail = self.api.json(f"merge_requests/{pr_id}/versions/{cur['version_id']}")
+            self._version_diffs[iteration_id] = detail.get("diffs") or []
+        return self._version_diffs[iteration_id]
+
     def list_changes(self, pr_id, iteration_id, compare_to=None, *, warn_skipped=False):
         self._ensure_versions(pr_id)
         cur = self._versions.get(iteration_id)
         if not cur:
             return []
         if compare_to is None:
-            detail = self.api.json(f"merge_requests/{pr_id}/versions/{cur['version_id']}")
-            diffs = detail.get("diffs") or []
+            diffs = self._get_version_diffs(pr_id, iteration_id)
         else:
             prev = self._versions.get(compare_to)
             if not prev or prev["head_sha"] == cur["head_sha"]:
                 return []
+            # straight=true compares prev..cur directly (handles rebases and force-pushes).
             comp = self.api.json("repository/compare",
-                                 **{"from": prev["head_sha"], "to": cur["head_sha"]})
+                                 **{"from": prev["head_sha"], "to": cur["head_sha"], "straight": "true"})
             diffs = comp.get("diffs") or []
         return [_adapt_diff_entry(d) for d in diffs if d.get("new_path") or d.get("old_path")]
 
@@ -518,25 +587,48 @@ class GitLabProvider(Provider):
     def post_comment(self, pr_id, draft):
         body = {"body": draft["text"]}
         if draft.get("path"):
-            ver = self._versions.get(draft.get("iter"))
+            it_id = draft.get("iter")
+            ver = self._versions.get(it_id)
             if not ver:
                 self.list_iterations(pr_id)
-                ver = self._versions.get(draft.get("iter"))
+                ver = self._versions.get(it_id)
             if not ver and self._versions:
-                ver = self._versions[max(self._versions)]
+                it_id = max(self._versions)
+                ver = self._versions[it_id]
             if not ver:
                 raise PostError("Cannot determine MR diff version SHAs for line comment.")
             rel = draft["path"].lstrip("/")
+            diffs = self._get_version_diffs(pr_id, it_id)
+            entry = next((d for d in diffs if d.get("new_path") == rel or d.get("old_path") == rel), None)
+            old_path = (entry.get("old_path") if entry else None) or rel
             pos = {
                 "position_type": "text" if draft.get("line") else "file",
                 "base_sha": ver["base_sha"],
                 "start_sha": ver["start_sha"],
                 "head_sha": ver["head_sha"],
-                "old_path": rel,
+                "old_path": old_path,
                 "new_path": rel,
             }
             if draft.get("line"):
-                pos["new_line"] = draft["line"]
+                line = draft["line"]
+                end_line = draft.get("endLine")
+                diff_text = (entry.get("diff") if entry else "") or ""
+                is_new_file = bool(entry and entry.get("new_file"))
+                s_kind, s_old, s_code = _diff_line_info(diff_text, line, new_file=is_new_file)
+                if end_line and end_line > line:
+                    e_kind, e_old, e_code = _diff_line_info(diff_text, end_line, new_file=is_new_file)
+                    pos["new_line"] = end_line
+                    if e_old is not None:
+                        pos["old_line"] = e_old
+                    file_hash = hashlib.sha1(rel.encode("utf-8")).hexdigest()
+                    pos["line_range"] = {
+                        "start": _line_ref(file_hash, s_kind, s_old, s_code, line),
+                        "end": _line_ref(file_hash, e_kind, e_old, e_code, end_line),
+                    }
+                else:
+                    pos["new_line"] = line
+                    if s_old is not None:
+                        pos["old_line"] = s_old
             body["position"] = pos
         self.api.send("POST", f"merge_requests/{pr_id}/discussions", body)
 
@@ -574,15 +666,31 @@ class GitLabProvider(Provider):
     def _pipeline_jobs(self, pipeline_id):
         return self.api.paginate(f"pipelines/{pipeline_id}/jobs")
 
+    def _read_trace(self, job_id, jname):
+        try:
+            return self.api.raw(f"jobs/{job_id}/trace", missing_ok=True, max_bytes=MAX_TRACE_BYTES)
+        except PostError as e:
+            print(f"  job {jname} log skipped ({e})", file=sys.stderr)
+            return None
+
+    def _should_read_job_log(self, cfg, job, jname):
+        steps = cfg.get("steps")
+        if steps == []:
+            return False
+        if steps is None:
+            # By default only fetch logs for failed/warning jobs to avoid downloading huge passing logs.
+            return job.get("status") in ("failed", "warning")
+        return matches_step(cfg, jname)
+
     def build_findings(self, build_obj, opts, outdir):
         cfg = opts["config"] if "config" in opts else _analysis.resolve_config(opts, self)
         out, skipped = [], []
         jobs = self._pipeline_jobs(build_obj["id"])
         for job in jobs:
             jname = job.get("name") or f"job-{job['id']}"
-            # 1. Job log warnings (controlled by steps/jobs filter)
-            if cfg.get("steps") != [] and matches_step(cfg, jname):
-                trace = self.api.raw(f"jobs/{job['id']}/trace", missing_ok=True)
+            # 1. Job log warnings (capped at MAX_TRACE_BYTES; passing logs opt-in via jobs config)
+            if self._should_read_job_log(cfg, job, jname):
+                trace = self._read_trace(job["id"], jname)
                 if trace:
                     out += _analysis.parse_text(trace.decode("utf-8", "replace"), f"job {jname}")
             # 2. Job artifacts archive (controlled by artifacts rules)
@@ -590,7 +698,16 @@ class GitLabProvider(Provider):
                 continue
             art_file = job.get("artifacts_file")
             arts = job.get("artifacts") or []
-            if not art_file and not any(a.get("file_type") in ("archive", "codequality") for a in arts):
+            has_archive = bool(art_file) or any(a.get("file_type") == "archive" for a in arts)
+            report_types = sorted({
+                a.get("file_type") for a in arts
+                if a.get("file_type") and a.get("file_type") not in ("archive", "metadata", "trace")
+            })
+            if not has_archive:
+                if report_types:
+                    print(f"  job {jname}: has report artifact(s) ({', '.join(report_types)}) "
+                          "but no downloadable archive; add the report file to artifacts:paths "
+                          "in .gitlab-ci.yml to read it", file=sys.stderr)
                 continue
             art_names = [jname]
             if isinstance(art_file, dict) and art_file.get("filename"):
@@ -613,8 +730,9 @@ class GitLabProvider(Provider):
                 continue
             if not blob:
                 continue
+            # Use job-{id} for disk storage so untrusted job names cannot create path segments.
             found, art_skipped = _analysis.extract_zip_findings(
-                blob, build_obj["id"], jname, outdir, rules=rules)
+                blob, build_obj["id"], f"job-{job['id']}", outdir, rules=rules)
             out += found
             skipped += art_skipped
         if skipped:
@@ -626,19 +744,42 @@ class GitLabProvider(Provider):
         steps, artifacts = [], []
         for job in self._pipeline_jobs(build_obj["id"]):
             jname = job.get("name") or f"job-{job['id']}"
-            trace = self.api.raw(f"jobs/{job['id']}/trace", missing_ok=True)
-            if trace:
-                parsed = _analysis.parse_text(trace.decode("utf-8", "replace"), f"job {jname}")
-                if parsed:
-                    steps.append({
-                        "name": jname,
-                        "kind": job.get("stage") or "job",
-                        "issues": len(parsed),
-                        "located": sum(1 for f in parsed if f.get("raw") and f.get("line")),
-                    })
+            status = job.get("status") or ""
+            stage = job.get("stage") or "job"
+            if status in ("failed", "warning"):
+                trace = self._read_trace(job["id"], jname)
+                parsed = _analysis.parse_text(trace.decode("utf-8", "replace"), f"job {jname}") if trace else []
+                steps.append({
+                    "name": jname,
+                    "kind": f"{stage}, {status}",
+                    "issues": len(parsed),
+                    "located": sum(1 for f in parsed if f.get("raw") and f.get("line")),
+                })
+            else:
+                steps.append({
+                    "name": jname,
+                    "kind": f"{stage}, {status or 'ok'}",
+                    "issues": 0,
+                    "located": 0,
+                    "note": "passing job log not fetched by default; set jobs in .pr_pull.json to read",
+                })
             art_file = job.get("artifacts_file")
-            if isinstance(art_file, dict) and art_file.get("filename"):
-                artifacts.append({"name": jname, "kind": art_file["filename"]})
+            arts = job.get("artifacts") or []
+            has_archive = bool(art_file) or any(a.get("file_type") == "archive" for a in arts)
+            if has_archive:
+                fname = art_file.get("filename") if isinstance(art_file, dict) else "artifacts.zip"
+                artifacts.append({"name": jname, "kind": fname or "artifacts.zip"})
+            else:
+                report_types = sorted({
+                    a.get("file_type") for a in arts
+                    if a.get("file_type") and a.get("file_type") not in ("archive", "metadata", "trace")
+                })
+                if report_types:
+                    artifacts.append({
+                        "name": jname,
+                        "kind": ", ".join(report_types) + " report",
+                        "report_only": True,
+                    })
         return {"steps": steps, "artifacts": artifacts}
 
     def file_history(self, paths, branch, days=90, cap=40):
@@ -685,6 +826,7 @@ class GitLabProvider(Provider):
         wp = GitLabProvider(write_api, self.repo_label)
         wp._versions = dict(self._versions)
         wp._versions_by_head = dict(self._versions_by_head)
+        wp._version_diffs = dict(self._version_diffs)
         return wp
 
     def default_write_provider(self):

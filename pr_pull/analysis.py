@@ -227,6 +227,11 @@ def parse_member_with(parser, name, data, src):
     return None
 
 
+def _safe_segment(value, fallback):
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", str(value or "")).strip("._")
+    return cleaned or fallback
+
+
 def extract_zip_findings(blob, build_id, artifact_name, outdir, rules=None):
     """Unpack a zip artifact, save its members under outdir, and parse any recognised reports."""
     out, skipped = [], []
@@ -235,11 +240,19 @@ def extract_zip_findings(blob, build_id, artifact_name, outdir, rules=None):
     except zipfile.BadZipFile as e:
         print(f"  artifact {artifact_name}: skipped ({e})", file=sys.stderr)
         return out, skipped
+    build_seg = f"build-{_safe_segment(build_id, '0')}"
+    art_seg = _safe_segment(artifact_name, "artifact")
+    outdir_resolved = outdir.resolve()
     for n, info in enumerate(zf.infolist()):
         if info.is_dir() or n >= MAX_MEMBERS or info.file_size > MAX_MEMBER_BYTES:
             continue
         data = zf.read(info)
-        dest = safe_dest(outdir / f"build-{build_id}" / artifact_name, info.filename)
+        dest = safe_dest(outdir, f"{build_seg}/{art_seg}/{info.filename}")
+        if dest is not None:
+            try:
+                dest.resolve().relative_to(outdir_resolved)
+            except ValueError:
+                dest = None
         if dest is not None:
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(data)
@@ -288,28 +301,54 @@ def make_analysis_opts(*, config_path=None, step=None, artifact=None, settings_d
     }
 
 
-def resolve_config(opts, provider, pr=None):
-    """Resolve the active analysis config dict for `provider` from `opts`."""
+def _base_ref(pr, iterations):
+    if iterations:
+        base = iterations[0].get("base_commit") or ""
+        if base:
+            return base
+    return (pr or {}).get("target") or ""
+
+
+def resolve_config(opts, provider, pr=None, iterations=None):
+    """Resolve the active analysis config dict for `provider` from `opts`.
+
+    Errors in an explicit `--analysis-config` file raise AnalysisConfigError.
+    Errors in a repo or settings-folder `.pr_pull.json` print a warning and fall back to defaults.
+    """
     provider_name = getattr(provider, "name", "") or "ado"
     if opts is None:
         opts = make_analysis_opts()
     if "config_spec" in opts:
-        if "config" in opts and pr is None:
+        if "config" in opts and pr is None and iterations is None:
             return opts["config"]
+        base = _base_ref(pr, iterations)
         head = (pr or {}).get("head_commit") or ""
+        ref_key = (base, head)
         spec = opts["config_spec"]
-        if "config" not in opts or opts.get("_resolved_commit") != head:
-            new_cfg = discover_config(
-                provider, head,
-                config_path=spec.get("config_path"),
-                settings_dir=spec.get("settings_dir"),
-                step_override=spec.get("step_override"),
-                artifact_override=spec.get("artifact_override"),
-            )
+        if "config" not in opts or opts.get("_resolved_ref") != ref_key:
+            try:
+                new_cfg = discover_config(
+                    provider, base,
+                    head_commit=head,
+                    config_path=spec.get("config_path"),
+                    settings_dir=spec.get("settings_dir"),
+                    step_override=spec.get("step_override"),
+                    artifact_override=spec.get("artifact_override"),
+                )
+            except AnalysisConfigError as e:
+                if spec.get("config_path") is not None:
+                    raise
+                print(f"Warning: {e} Falling back to built-in analysis defaults.", file=sys.stderr)
+                fallback = default_config(
+                    provider_name, source=f"built-in defaults (config error: {e})")
+                new_cfg = apply_cli_overrides(
+                    fallback, step=spec.get("step_override"), artifact=spec.get("artifact_override"))
+            for note in new_cfg.get("warnings") or []:
+                print(f"  note: {note}", file=sys.stderr)
             if "config" in opts and opts["config"] != new_cfg:
                 opts.get("cache", {}).clear()
             opts["config"] = new_cfg
-            opts["_resolved_commit"] = head
+            opts["_resolved_ref"] = ref_key
         return opts["config"]
     if "config" in opts:
         return opts["config"]
@@ -323,7 +362,7 @@ def collect(provider, pr, pr_id, iterations, entries, opts, out):
     from .providers import as_provider
     provider = as_provider(provider)
     try:
-        cfg = resolve_config(opts, provider, pr)
+        cfg = resolve_config(opts, provider, pr, iterations)
     except AnalysisConfigError as e:
         sys.exit(str(e))
     try:
@@ -363,7 +402,7 @@ def info(provider, pr, pr_id, iterations, opts=None):
     from .providers import as_provider
     provider = as_provider(provider)
     try:
-        cfg = resolve_config(opts, provider, pr)
+        cfg = resolve_config(opts, provider, pr, iterations)
     except AnalysisConfigError as e:
         sys.exit(str(e))
     print(format_config(cfg))
@@ -374,18 +413,22 @@ def info(provider, pr, pr_id, iterations, opts=None):
         details = provider.build_info(b)
         print("  Steps with warnings or errors:")
         for step in details["steps"]:
+            extra = f" ({step['note']})" if step.get("note") else ""
             print(f"    {step['name']} [{step['kind']}]: {step['issues']} issue(s), "
-                  f"{step['located']} with a file and line")
+                  f"{step['located']} with a file and line{extra}")
         if not details["steps"]:
             print("    none")
         print("  Artifacts:")
         for a in details["artifacts"]:
-            rules = matching_artifact_rules(cfg, a.get("name", ""))
-            if rules:
-                parsers = ", ".join(dict.fromkeys(r["parser"] for r in rules))
-                note = f" -> parser: {parsers}"
+            if a.get("report_only"):
+                note = " [report only; add to artifacts:paths to download]"
             else:
-                note = " [ignored]"
+                rules = matching_artifact_rules(cfg, a.get("name", ""))
+                if rules:
+                    parsers = ", ".join(dict.fromkeys(r["parser"] for r in rules))
+                    note = f" -> parser: {parsers}"
+                else:
+                    note = " [ignored]"
             print(f"    {a['name']} [{a['kind']}]{note}")
         if not details["artifacts"]:
             print("    none")

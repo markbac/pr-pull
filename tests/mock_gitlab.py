@@ -53,12 +53,16 @@ VERSIONS = [
 
 VERSION_DIFFS = {
     10: [
-        {"old_path": "a.c", "new_path": "a.c", "new_file": False, "deleted_file": False, "renamed_file": False},
-        {"old_path": "n.py", "new_path": "n.py", "new_file": True, "deleted_file": False, "renamed_file": False},
+        {"old_path": "a.c", "new_path": "a.c", "new_file": False, "deleted_file": False, "renamed_file": False,
+         "diff": "@@ -1,1 +1,2 @@\n int x;\n+int y;\n"},
+        {"old_path": "n.py", "new_path": "n.py", "new_file": True, "deleted_file": False, "renamed_file": False,
+         "diff": "@@ -0,0 +1,1 @@\n+print(1)\n"},
     ],
     20: [
-        {"old_path": "a.c", "new_path": "a.c", "new_file": False, "deleted_file": False, "renamed_file": False},
-        {"old_path": "n.py", "new_path": "n.py", "new_file": True, "deleted_file": False, "renamed_file": False},
+        {"old_path": "a.c", "new_path": "a.c", "new_file": False, "deleted_file": False, "renamed_file": False,
+         "diff": "@@ -1,1 +1,3 @@\n int x;\n+int y;\n+int z;\n"},
+        {"old_path": "n.py", "new_path": "n.py", "new_file": True, "deleted_file": False, "renamed_file": False,
+         "diff": "@@ -0,0 +1,5 @@\n+print(2)\n+try:\n+    pass\n+except:\n+    pass\n"},
     ],
 }
 
@@ -114,20 +118,24 @@ PIPELINES = [
 
 JOBS = {
     502: [
-        {"id": 9001, "name": "static-analysis", "stage": "test", "status": "success",
+        {"id": 9001, "name": "static-analysis", "stage": "test", "status": "failed",
          "artifacts_file": {"filename": "artifacts.zip"},
          "artifacts": [{"file_type": "archive", "filename": "artifacts.zip"},
                        {"file_type": "codequality", "filename": "gl-code-quality-report.json"}]},
         {"id": 9002, "name": "package", "stage": "deploy", "status": "success",
          "artifacts_file": {"filename": "firmware.zip"},
          "artifacts": [{"file_type": "archive", "filename": "firmware.zip"}]},
+        {"id": 9003, "name": "code-quality-only", "stage": "test", "status": "success",
+         "artifacts_file": None,
+         "artifacts": [{"file_type": "codequality", "filename": "gl-code-quality-report.json"}]},
     ],
     501: [],
 }
 
 TRACES = {
     9001: b"2026-12-02T10:31:00Z a.c:2:5: warning: unused variable y [Wunused]\n",
-    9002: b"Packaging complete.\n",
+    9002: b"2026-12-02T10:32:00Z a.c:1:1: warning: passing job note [Wpass]\n",
+    9003: b"Code quality report generated.\n",
 }
 
 CODEQUALITY = [
@@ -173,7 +181,13 @@ class MockGitLab:
         self.versions = copy.deepcopy(VERSIONS)
         self.discussions = copy.deepcopy(DISCUSSIONS)
         self.files = dict(FILES)
+        self.jobs = copy.deepcopy(JOBS)
+        self.traces = dict(TRACES)
+        self.version_diffs = copy.deepcopy(VERSION_DIFFS)
+        self.compare_diffs = copy.deepcopy(COMPARE_DIFFS)
         self.log = []
+        self.compare_queries = []
+        self.trace_requests = []
         self.artifact_requests = []  # headers received by the redirected artifact host
         mock = self
 
@@ -246,10 +260,17 @@ class MockGitLab:
                     ver = next((v for v in mock.versions if v["id"] == vid), None)
                     if ver is None:
                         return self.reply(404)
-                    return self.reply(body={**ver, "diffs": VERSION_DIFFS.get(vid, [])})
+                    return self.reply(body={**ver, "diffs": mock.version_diffs.get(vid, [])})
                 if ep == "repository/compare":
-                    key = (q.get("from", [""])[0], q.get("to", [""])[0])
-                    return self.reply(body={"diffs": COMPARE_DIFFS.get(key, [])})
+                    frm = q.get("from", [""])[0]
+                    to = q.get("to", [""])[0]
+                    straight = q.get("straight", ["false"])[0]
+                    mock.compare_queries.append({"from": frm, "to": to, "straight": straight})
+                    if straight == "true":
+                        diffs = mock.compare_diffs.get((frm, to), [])
+                    else:
+                        diffs = mock.compare_diffs.get((frm, to, "three-dot"), [])
+                    return self.reply(body={"diffs": diffs})
                 m = re.match(r"repository/files/(.+)/raw$", ep)
                 if m:
                     rel = unquote(m.group(1))
@@ -266,16 +287,24 @@ class MockGitLab:
                     return self.reply(body=PIPELINES)
                 m = re.match(r"pipelines/(\d+)/jobs$", ep)
                 if m:
-                    return self.reply(body=JOBS.get(int(m.group(1)), []))
+                    return self.reply(body=mock.jobs.get(int(m.group(1)), []))
                 m = re.match(r"jobs/(\d+)/trace$", ep)
                 if m:
-                    data = TRACES.get(int(m.group(1)))
+                    jid = int(m.group(1))
+                    mock.trace_requests.append(jid)
+                    data = mock.traces.get(jid)
                     return self.reply(404) if data is None else self.reply(body=data, ctype="text/plain")
                 m = re.match(r"jobs/(\d+)/artifacts$", ep)
                 if m:
+                    jid = int(m.group(1))
+                    # Jobs without an archive (e.g. report-only 9003) return 404 on GitLab.
+                    all_jobs = [j for js in mock.jobs.values() for j in js]
+                    job = next((j for j in all_jobs if j["id"] == jid), None)
+                    if not job or not job.get("artifacts_file"):
+                        return self.reply(404)
                     # Redirect to the separate artifact host (different port = different netloc).
                     self.send_response(302)
-                    self.send_header("Location", f"http://127.0.0.1:{mock.artifact_port}/dl/{m.group(1)}.zip")
+                    self.send_header("Location", f"http://127.0.0.1:{mock.artifact_port}/dl/{jid}.zip")
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
