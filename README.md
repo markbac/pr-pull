@@ -41,7 +41,7 @@ There is no separate write token on GitHub or GitLab: the explicit confirmation 
 
 ## What it does
 
-- **Side-by-side and unified diffs** across the original base and every iteration, version, or commit — with whitespace ignoring, C-like reformatting detection, syntax highlighting, and word highlights
+- **Side-by-side and unified diffs** across the original base and every iteration, version, or commit, with whitespace ignoring, C-like reformatting detection, syntax highlighting, and word highlights
 - **Inline comments and safe posting:** view threads in place, draft replies, resolve/set status (matched to each provider), add new line/file/general comments, and post after explicit confirmation
 - **Static analysis:** combines CI pipeline warnings, Check Run annotations, and artifacts (SARIF, cppcheck XML, GCC/IAR text, C-STAT diff reports, GitLab Code Quality) with built-in checks and optional `cppcheck`, `flawfinder`, and `lizard`
 - **Review aids:** churn, complexity, target-branch file history, a "where to look first" ranking, an editable review checklist with automatic hints, rule-based suggested comments, full PR/MR search (`/`), and Markdown summary export

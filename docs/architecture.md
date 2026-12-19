@@ -4,12 +4,10 @@
 
 ## Design principles
 
-1. **Provider-agnostic core** — Everything outside `pr_pull/providers/` (pulling, diffing, version snapshots, static analysis aggregation, complexity/churn insights, Markdown reporting, HTML viewer generation, and the local `--serve` web server) operates exclusively on a normalized common model defined in `pr_pull/providers/base.py`. An automated boundary test (`tests/test_providers.py`) fails if Azure DevOps-specific URL paths or payload fields leak outside `pr_pull/providers/ado.py`.
-2. **Zero-install portability** — Only standard-library Python modules (`urllib.request`, `http.server`, `difflib`, `zipfile`, `xml.etree.ElementTree`, `json`, `pathlib`, etc.) are required. Optional local analysers (`lizard`, `flawfinder`, `cppcheck`) are invoked when present and skipped cleanly when absent.
-3. **Single-file self-contained viewer** — The interactive web UI is authored as modular HTML, CSS, and numbered vanilla JavaScript files in `pr_pull/viewer/` and assembled at render time into one self-contained `review.html` (or served from memory under `--serve`).
-4. **Local-first security** — Tokens never leave the user's machine except to the configured hosting server; redirected artifact downloads strip auth headers on cross-host redirects; the local server binds strictly to `127.0.0.1` with per-session token, `Host`, and `Origin` checks; repository `.pr_pull.json` config is always read from the target/base commit, never from the PR head.
-
----
+1. **Provider-agnostic core:** Everything outside `pr_pull/providers/` (pulling, diffing, version snapshots, static analysis aggregation, complexity/churn insights, Markdown reporting, HTML viewer generation, and the local `--serve` web server) operates exclusively on a normalized common model defined in `pr_pull/providers/base.py`. An automated boundary test (`tests/test_providers.py`) fails if Azure DevOps-specific URL paths or payload fields leak outside `pr_pull/providers/ado.py`.
+2. **Zero-install portability:** Only standard-library Python modules (`urllib.request`, `http.server`, `difflib`, `zipfile`, `xml.etree.ElementTree`, `json`, `pathlib`, etc.) are required. Optional local analysers (`lizard`, `flawfinder`, `cppcheck`) are invoked when present and skipped cleanly when absent.
+3. **Single-file self-contained viewer:** The interactive web UI is authored as modular HTML, CSS, and numbered vanilla JavaScript files in `pr_pull/viewer/` and assembled at render time into one self-contained `review.html` (or served from memory under `--serve`).
+4. **Local-first security:** Tokens never leave the user's machine except to the configured hosting server; redirected artifact downloads strip auth headers on cross-host redirects; the local server binds strictly to `127.0.0.1` with per-session token, `Host`, and `Origin` checks; repository `.pr_pull.json` config is always read from the target/base commit, never from the PR head.
 
 ## High-level architecture
 
@@ -60,8 +58,6 @@ flowchart TB
     VWR --> SRV
     SRV <--> MODEL
 ```
-
----
 
 ## Package and module map
 
@@ -122,8 +118,6 @@ flowchart TB
 | `pr_pull/viewer/10d_suggest.js` | Offline rule-based review suggestion engine (line rules + structural rules) with per-PR dismissal persistence. |
 | `pr_pull/viewer/11_render.js` | Top-level UI initialization, sidebar/toolbar rendering, keyboard shortcuts, and event wiring. |
 
----
-
 ## Provider abstraction and comparison
 
 When a user passes a URL (or a bare number resolved via a saved repo), `providers/__init__.py` inspects the URL host:
@@ -144,8 +138,6 @@ Each provider implements the `Provider` ABC (`pr_pull/providers/base.py`) and tr
 | Inline positioning | Path + line/offset + `tracking_id` | Diff `position` (`base_sha`/`start_sha`/`head_sha`, `old_line`/`new_line`, `line_range`) | `commit_id` + `path` + `line`/`start_line` (`side: RIGHT`), with file-level fallback outside diff hunks |
 | CI & static analysis | Build timeline warnings + zip artifacts | Pipelines → jobs (failed logs via `Range` tail + zip artifacts / Code Quality JSON) | Workflow runs (newest 20 commits) → artifacts + Check Run annotations |
 | Auth priority | `ADO_PAT` → saved PAT → prompt (optional separate `ADO_PAT_WRITE`) | `GITLAB_TOKEN` → `glab` CLI → saved token → prompt | `GITHUB_TOKEN` → `gh auth token` → saved token → prompt |
-
----
 
 ## Key data flows
 
@@ -200,8 +192,6 @@ CLI flags `--analysis-step` and `--analysis-artifact` override the corresponding
    - Otherwise, only threads, PR metadata/votes, and builds are refreshed in place.
 4. `server.py` returns the updated viewer JSON payload; the browser swaps `D` in place while preserving drafts, reviewed checkboxes, checklist ticks, notes, and dismissed suggestions in `localStorage`.
 
----
-
 ## Security model
 
 | Boundary | Protection |
@@ -212,8 +202,6 @@ CLI flags `--analysis-step` and `--analysis-artifact` override the corresponding
 | **Untrusted repository/CI files** | `safe_dest()` rejects `..`, absolute paths, and escape attempts when writing PR files or extracting artifact zips. XML parsers reject DTD/entity declarations (`<!DOCTYPE` / `<!ENTITY`). Viewer JSON escapes `<`, `>`, `&` to prevent `</script>` breakout. |
 | **Accidental posting** | Drafts are staged locally first. Posting via `--serve` or `--post` always displays a human-readable summary and requires explicit user confirmation. On GitHub, inline drafts record their commit SHA and refuse to post if a force-push removed that commit or if the file is not in the PR. |
 | **Config tampering** | `/.pr_pull.json` is always fetched from the base/target commit so a PR cannot silently disable or weaken its own static analysis rules. |
-
----
 
 ## Testing architecture
 

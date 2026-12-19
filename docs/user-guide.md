@@ -2,11 +2,9 @@
 
 `pr_pull` lets you review **Azure DevOps Server**, **GitHub (`github.com`)**, and **GitLab (`gitlab.com`)** pull and merge requests in a fast, local browser interface (or offline HTML file) with side-by-side diffs, inline comments, static analysis findings, review checklists, and safe draft posting.
 
----
-
 ## 1. Requirements and setup
 
-- **Python 3.9 or newer** (standard library only — no `pip install` required).
+- **Python 3.9 or newer** (standard library only, no `pip install` required).
 - Optional local analysers: `lizard`, `flawfinder`, and `cppcheck` (detected automatically if installed).
 
 ### Clone the repository
@@ -20,7 +18,7 @@ cd pr-pull
 
 ### Save your repositories (optional)
 
-You can always pass a full PR or MR URL directly — `pr_pull` automatically detects the provider from the URL's host. To use short PR/MR numbers instead, save one or more repositories with `--add-repo` (PR/MR URLs are automatically trimmed back to the repo):
+You can always pass a full PR or MR URL directly; `pr_pull` automatically detects the provider from the URL's host. To use short PR/MR numbers instead, save one or more repositories with `--add-repo` (PR/MR URLs are automatically trimmed back to the repo):
 
 ```powershell
 python pr_pull.py --add-repo ado-repo "https://<server>/tfs/<collection>/<project>/_git/<repo>"
@@ -34,8 +32,6 @@ List saved repos or pick a non-default one with `--repo`:
 python pr_pull.py --list-repos
 python pr_pull.py 42 --repo gh-repo --serve
 ```
-
----
 
 ## 2. Authentication
 
@@ -55,8 +51,6 @@ python pr_pull.py --set-pat "https://github.com/<owner>/<repo>"
 
 Saved settings live in `%APPDATA%\pr_pull\` on Windows (or `~/.config/pr_pull/` on macOS/Linux). If you previously used `ado_pr_pull`, existing settings are copied over automatically on first run.
 
----
-
 ## 3. Starting a review
 
 ### Interactive local server (`--serve`, recommended)
@@ -75,8 +69,6 @@ python pr_pull.py "https://gitlab.com/<group>/<project>/-/merge_requests/42" --h
 
 Writes `pr-42/review.html` and `pr-42/summary.md`. You can open `review.html` completely offline, draft comments in your browser, export `drafts-42.json`, and post them later with `--post`.
 
----
-
 ## 4. Walking through the viewer
 
 ### Overview and review checklist
@@ -91,13 +83,11 @@ The **Overview** page summarises the entire review before you dive into code:
 
 ![Overview view showing at-a-glance cards, file breakdown, review activity, where to look first, and sidebar progress](images/overview.png)
 
----
-
 ### Side-by-side diff, inline comments, and findings
 
 Click any file in the left sidebar (or press `j` / `k` to step through files) to open its diff:
 
-- **Compare bar:** Choose any two points — **Original (base)**, intermediate commits/versions/iterations, **Whole PR/MR**, or **Latest commit/version/iteration**.
+- **Compare bar:** Choose any two points: **Original (base)**, intermediate commits/versions/iterations, **Whole PR/MR**, or **Latest commit/version/iteration**.
 - **Display chips:**
   - **Side by side:** Toggle between two-column split view and single-column unified view.
   - **Ignore whitespace:** Hide spacing, blank-line, and line-ending noise.
@@ -117,8 +107,6 @@ The viewer automatically follows your operating system's light or dark preferenc
 
 ![Dark mode side-by-side diff showing high-contrast syntax highlighting, inline finding, and comment thread](images/diff-dark.png)
 
----
-
 ### Static analysis findings
 
 The **Analysis** tab combines CI pipeline results (build logs, SARIF, cppcheck XML, GCC/IAR text, C-STAT diff reports, GitLab Code Quality, GitHub Check Run annotations) with local checks (`pr_pull` built-in rules plus optional `cppcheck`, `flawfinder`, and `lizard`):
@@ -129,11 +117,9 @@ The **Analysis** tab combines CI pipeline results (build logs, SARIF, cppcheck X
 
 ![Static analysis view showing severity badges, filters, build links, and Go to code / Comment buttons](images/analysis-view.png)
 
----
-
 ### Rule-based suggested comments
 
-The **Suggestions** tab offers offline, rule-based review prompts — nothing is sent to any external or AI service:
+The **Suggestions** tab offers offline, rule-based review prompts (nothing is sent to any external or AI service):
 
 - **Added-line checks:** `TODO`/`FIXME` markers, hard-coded URLs or IP addresses, commented-out code, debug output (`printf`, `print`), and dynamic allocation (`malloc`/`calloc`/`realloc`) in C.
 - **File checks:** Formatting-only changes, complex functions (cyclomatic complexity ≥ 15 that got worse), heavily reworked files, and changed public declarations in C/C++ headers.
@@ -142,8 +128,6 @@ The **Suggestions** tab offers offline, rule-based review prompts — nothing is
 Edit the suggested wording directly in the card and click **Add to drafts**, jump to the code with **Go to code**, or click **Dismiss** (remembered per PR/MR in your browser).
 
 ![Suggested comments view showing rule-based review prompts with editable draft boxes](images/suggestions-view.png)
-
----
 
 ### Searching across the PR/MR
 
@@ -155,22 +139,20 @@ Press `/` (or click **Search** in the sidebar) to search across the PR/MR's file
 
 ![Search view showing highlighted matches across files in the PR](images/search-view.png)
 
----
-
 ### Drafting and posting comments
 
 All drafted comments and replies are stored in your browser's `localStorage` per PR/MR so they survive page reloads and live refreshes. Open the **Drafts** tab to review, edit, or remove items before posting:
 
 ![Drafts view showing queued reply and inline comment drafts with Review and post and export controls](images/drafts-view.png)
 
-#### Option A — Post directly from `--serve`
+#### Option A: Post directly from `--serve`
 
 1. Click **Review and post N to #ID**.
 2. If a write token is not yet configured (for example on Azure DevOps when using a read-only PAT), the panel prompts for one and explains the exact permission needed.
 3. Review the numbered confirmation summary and click **Post now**.
 4. Successfully posted items are cleared from drafts and the page refreshes immediately with the new upstream threads. Any failed item stays in drafts with its error message so you can edit and retry.
 
-#### Option B — Export and post from the CLI (`--post`)
+#### Option B: Export and post from the CLI (`--post`)
 
 From an offline `review.html` (or from `--serve`), click **Export drafts-&lt;id&gt;.json**, then run:
 
@@ -180,15 +162,11 @@ python pr_pull.py 42 --post drafts-42.json
 
 `pr_pull` validates every draft against the provider's rules, prints the full confirmation summary, and asks you to type `yes` before sending anything. Posted items are marked `"posted": true` inside the JSON file so re-running `--post` safely skips anything already sent.
 
----
-
 ## 5. Staying in sync while reviewing (`--serve`)
 
 - **Watch server** (enabled by default in the header): Checks upstream once a minute and whenever you return to the browser tab. When new pushes, comment threads, replies, status changes, or votes/approvals appear, a banner lists what changed with **Pull now** and **Dismiss**.
 - **Pull updates:** Immediately pulls upstream changes. New pushes trigger a full re-pull of updated files and diffs; otherwise only comments, reviews/votes, and builds are refreshed.
 - Your drafts, reviewed checkboxes, checklist ticks, notes, and dismissed suggestions are preserved across pulls.
-
----
 
 ## 6. Configuring static analysis (`.pr_pull.json`)
 
@@ -252,8 +230,6 @@ python pr_pull.py --install-tools    # installs lizard and flawfinder (--user)
 
 Or install individually: `pip install lizard`, `pip install flawfinder`, and `cppcheck` on your `PATH`.
 
----
-
 ## 7. Provider differences at a glance
 
 | Feature | Azure DevOps Server | GitLab (`gitlab.com`) | GitHub (`github.com`) |
@@ -262,9 +238,7 @@ Or install individually: `pip install lizard`, `pip install flawfinder`, and `cp
 | Thread statuses | 6 (`active`, `fixed`, `wontFix`, `closed`, `byDesign`, `pending`) | 2 (`resolved`, `unresolved`); plain notes are `comment` | 2 (`resolved`, `unresolved`); issue comments are `comment` |
 | Force-push behaviour | Preserves iteration history | Preserves MR diff versions | Replaces commit list; drafts on dropped commits are refused with a clear error |
 | Comments outside diff | Supported via line number | Maps context/added lines from diff or local fallback | Falls back to a file-level comment prefixed with `Line N:` |
-| Separate write token | Optional (`ADO_PAT_WRITE` / `--set-write-pat`) | Reuses `GITLAB_TOKEN` with confirmation | Reuses `GITHUB_TOKEN` with confirmation |
-
----
+| Separate write token | Optional (`ADO_PAT_WRITE` / `--set-write-pat`) | Same token as for reading; posting always asks for confirmation | Same token as for reading; posting always asks for confirmation |
 
 ## 8. Snapshot folder layout
 
@@ -281,8 +255,6 @@ pr-42/
 ├── summary.md       # Human-readable Markdown report of the PR/MR
 └── review.html      # (--html) Self-contained offline viewer
 ```
-
----
 
 ## 9. Keyboard shortcuts and CLI reference
 
@@ -320,8 +292,6 @@ pr-42/
 | `--api-version VER` | Azure DevOps REST API version (default `5.0`) |
 | `--update` / `--no-update-check` | Fast-forward `git pull` update / skip startup version check |
 | `--install-tools` | Install optional `lizard` and `flawfinder` analysers (`pip install --user`) |
-
----
 
 ## 10. Troubleshooting
 
