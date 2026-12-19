@@ -74,10 +74,9 @@ const clip=(s,n)=>{s=String(s||'').replace(/\s+/g,' ').trim();return s.length>n?
 function analyserSummaryText(){
  const ab=D.about;if(!ab||!ab.analysers)return '';
  const ran=ab.analysers.filter(a=>a.status==='ran');
- const chosen=ran.length?ran:ab.analysers.filter(a=>a.available);
  const parts=[];
  if(ab.cstdcheck_ran||(D.live&&D.live.cstdcheck&&D.live.cstdcheck.ran))parts.push('cstdcheck (built-in)');
- chosen.forEach(a=>parts.push(a.name+' '+(a.version||'unknown')));
+ ran.forEach(a=>parts.push(a.name+' '+(a.version||'unknown')));
  return parts.join(', ');
 }
 function summaryMd(){

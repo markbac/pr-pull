@@ -13,7 +13,6 @@ from .analysis_config import (
     DEFAULT_ARTIFACT_RE,
     apply_cli_overrides,
     default_config,
-    default_local_config,
     discover_config,
     discover_local_config,
     format_config,
@@ -479,7 +478,7 @@ def info(provider, pr, pr_id, iterations, opts=None):
             cstd_source = f"disabled ({cstd_src})"
         else:
             cstd_source = "not configured (opt-in with --cstdcheck or in viewer)"
-    except Exception as e:
+    except Exception as e:  # info only: never abort --analysis-info on unexpected config/provider errors
         cstd_source = f"config error ({e})"
 
     print()

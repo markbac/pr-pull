@@ -4,12 +4,11 @@ import platform
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import __date__, __version__
+from . import DOCS_BASE, __date__, __version__
 from .insight import detect_analysers
 from .providers.base import provider_meta
 
 VIEWER_DIR = Path(__file__).with_name("viewer")
-DOCS_BASE = "https://github.com/markbac/pr-pull/blob/main/docs"
 
 
 def _normalize_about(about, meta, repo_label, analysis):

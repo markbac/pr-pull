@@ -31,7 +31,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from . import __date__, __version__, cstdcheck, update
+from . import DOCS_BASE, __date__, __version__, cstdcheck, update
 from .analysis import AnalysisConfigError, info, make_analysis_opts
 from .analysis_config import load_config_file
 from .config import add_repo, load_repos, repo_url_for
@@ -41,8 +41,6 @@ from .providers import open_provider, set_provider_pat
 from .pull import combined_local, pull
 from .server import serve
 from .viewer import write_html
-
-DOCS_BASE = "https://github.com/markbac/pr-pull/blob/main/docs"
 
 HELP_EPILOG = f"""Examples:
   python pr_pull.py <PR/MR URL> --serve            Pull and open the local web reviewer
@@ -139,7 +137,8 @@ def build_parser():
     g_an = ap.add_argument_group("Static analysis")
     g_an.add_argument("--analysis", action="store_true",
                       help="read static analysis findings from the PR's pipeline runs (build "
-                           "warnings and report artifacts); now the default, needs Build (Read)")
+                           "warnings and report artifacts); this is the default and needs "
+                           "build/pipeline read access")
     g_an.add_argument("--no-analysis", action="store_true",
                       help="skip static analysis findings")
     g_an.add_argument("--analysis-config", metavar="FILE",

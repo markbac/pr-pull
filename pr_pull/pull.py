@@ -5,7 +5,7 @@ import shutil
 import sys
 from datetime import datetime, timezone
 
-from . import __date__, __version__, cstdcheck
+from . import DOCS_BASE, __date__, __version__, cstdcheck
 from .analysis import AnalysisConfigError, collect
 from .analysis_config import default_local_config, discover_local_config
 from .insight import detect_analysers, own_findings, stats, with_local
@@ -14,7 +14,21 @@ from .providers import as_provider, provider_meta
 from .report import render, thread_views
 from .versions import safe_dest, save_versions
 
-DOCS_BASE = "https://github.com/markbac/pr-pull/blob/main/docs"
+
+def cstdcheck_status_label(cstdcheck_state, *, ran_local=True):
+    """Short status badge label for cstdcheck in the viewer About table."""
+    if not ran_local:
+        return "not run"
+    cs = cstdcheck_state or {}
+    if cs.get("ran"):
+        return "ran"
+    if cs.get("disabled"):
+        return "disabled"
+    if cs.get("error"):
+        return "error"
+    if cs and not cs.get("available", True):
+        return "not applicable"
+    return "not enabled"
 
 
 def cstdcheck_config_label(cstdcheck_state):
@@ -37,6 +51,7 @@ def build_about(provider, *, pulled_at=None, analysis_source=None, local_source=
     provider_id = getattr(provider, "name", "") or "ado"
     meta = provider_meta(provider_id)
     repo_label = getattr(provider, "repo_label", "") or ""
+    ran_local = bool(local_source)
     return {
         "version": __version__,
         "date": __date__,
@@ -48,10 +63,11 @@ def build_about(provider, *, pulled_at=None, analysis_source=None, local_source=
         "configs": {
             "analysis": analysis_source or "skipped (--no-analysis)",
             "local": local_source or "not run (pull with --versions, --html or --serve)",
-            "cstdcheck": cstdcheck_config_label(cstdcheck_state) if local_source else "not run",
+            "cstdcheck": cstdcheck_config_label(cstdcheck_state) if ran_local else "not run",
         },
         "analysers": detect_analysers(ran_tools=ran_tools),
         "cstdcheck_ran": bool((cstdcheck_state or {}).get("ran")),
+        "cstdcheck_status": cstdcheck_status_label(cstdcheck_state, ran_local=ran_local),
         "docs": {
             "user_guide": f"{DOCS_BASE}/user-guide.md",
             "architecture": f"{DOCS_BASE}/architecture.md",

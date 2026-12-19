@@ -16,7 +16,7 @@ function aboutView(m){
    el('div',{class:'card'},'pr_pull version',el('b',{},'v'+ver),dt),
    el('div',{class:'card'},'Python',el('b',{},py),'runtime'),
    el('div',{class:'card'},'Provider',el('b',{},provLabel),repo||'repository'),
-   el('div',{class:'card'},'Snapshot pulled',el('b',{style:'font-size:15px'},pulled),'UTC')
+   el('div',{class:'card'},'Snapshot pulled',el('b',{style:'font-size:15px'},pulled),'snapshot time')
   )
  );
 
@@ -29,7 +29,7 @@ function aboutView(m){
   ])
  );
 
- const cstdStatus=(cs&&cs.ran)||ab.cstdcheck_ran?'ran':(cs&&cs.disabled?'disabled':(cs&&!cs.available?'not applicable':'not enabled'));
+ const cstdStatus=(cs&&cs.ran)||ab.cstdcheck_ran?'ran':(ab.cstdcheck_status||(cs&&cs.disabled?'disabled':(cs&&!cs.available?'not applicable':'not enabled')));
  const anRows=[
   el('tr',{},
    el('td',{},el('b',{},'Built-in checks')),

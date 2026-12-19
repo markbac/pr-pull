@@ -6,16 +6,15 @@ from .providers.base import provider_meta
 
 
 def _analyser_summary(about):
-    """Short comma-separated list of ran (or available) local analysers with versions."""
+    """Short comma-separated list of local analysers that actually ran, with versions."""
     if not isinstance(about, dict):
         return ""
     items = about.get("analysers") or []
     ran = [a for a in items if a.get("status") == "ran"]
-    chosen = ran or [a for a in items if a.get("available")]
     parts = []
     if about.get("cstdcheck_ran"):
         parts.append("cstdcheck (built-in)")
-    for a in chosen:
+    for a in ran:
         ver = a.get("version") or "unknown"
         parts.append(f"{a['name']} {ver}")
     return ", ".join(parts)

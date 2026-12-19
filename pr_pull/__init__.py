@@ -2,3 +2,4 @@
 
 __version__ = "0.24.0"
 __date__ = "2026-12-19"
+DOCS_BASE = "https://github.com/markbac/pr-pull/blob/main/docs"

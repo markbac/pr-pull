@@ -13,7 +13,7 @@ from . import cstdcheck
 from .insight import with_local
 from .post import check_draft, post_draft
 from .providers import PostError, Provider, as_provider, provider_meta
-from .pull import combined_local, cstdcheck_config_label, pull, run_cstdcheck, write_reports
+from .pull import combined_local, cstdcheck_config_label, cstdcheck_status_label, pull, run_cstdcheck, write_reports
 from .report import thread_views
 from .viewer import build_data, render_page
 
@@ -86,6 +86,8 @@ class State:
                                     self.analysis, self.out)
         if isinstance(b.get("about"), dict):
             b["about"]["pulled_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+            if isinstance(self.analysis, dict) and (self.analysis.get("config") or {}).get("source"):
+                b["about"].setdefault("configs", {})["analysis"] = self.analysis["config"]["source"]
         write_reports(self.out, b)
 
     def changes(self):
@@ -167,6 +169,7 @@ class State:
         if isinstance(b.get("about"), dict):
             b["about"].setdefault("configs", {})["cstdcheck"] = cstdcheck_config_label(res)
             b["about"]["cstdcheck_ran"] = bool(res.get("ran"))
+            b["about"]["cstdcheck_status"] = cstdcheck_status_label(res)
         write_reports(self.out, b)
         return self.data()
 
