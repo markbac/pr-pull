@@ -438,6 +438,7 @@ class LocalAnalysisConfig(unittest.TestCase):
         self.assertEqual(local["markdown"]["external"], "none")
         self.assertFalse(local["markdown"]["rules"]["MD-H1"])
         self.assertTrue(local["markdown"]["rules"]["MD-UNCLOSED"])  # unspecified rule keeps default
+        self.assertIn("S101", AC.default_local_config()["python"]["ruff"]["ignore"])
 
     def test_invalid_local_section_errors(self):
         bad_cases = [

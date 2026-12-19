@@ -16,6 +16,7 @@ LOCAL_TYPE_CHECKERS = ("auto", "mypy", "pyright", "ty", "none")
 LOCAL_MD_EXTERNALS = ("auto", "pymarkdownlnt", "markdownlint-cli2", "none")
 LOCAL_MD_RULES = ("MD-H1", "MD-HLEVEL", "MD-FENCE", "MD-UNCLOSED", "MD-WS", "MD-FRONTMATTER", "MD-LINK")
 DEFAULT_RUFF_SELECT = ("E", "W", "F", "I", "UP", "B", "S", "SIM")
+DEFAULT_RUFF_IGNORE = ("S101",)
 DEFAULT_MD_IGNORE = ("CHANGELOG.md", "**/generated/**")
 
 _ALLOWED_SECTION_KEYS = {
@@ -144,7 +145,7 @@ def default_local_config(source="built-in defaults"):
             "ruff": {
                 "enabled": True,
                 "select": list(DEFAULT_RUFF_SELECT),
-                "ignore": [],
+                "ignore": list(DEFAULT_RUFF_IGNORE),
                 "line_length": 88,
                 "use_repo_config": True,
             },

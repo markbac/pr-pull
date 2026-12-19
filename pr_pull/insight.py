@@ -516,6 +516,21 @@ def _parse_ruff_format_diff(diff_text, staged, root):
     return hits
 
 
+def _warn_tool_exit2(r, label):
+    if r is not None and r.returncode == 2:
+        detail = next((ln.strip() for ln in (r.stderr + "\n" + r.stdout).splitlines() if ln.strip()), "")
+        print(f"  {label} failed (exit 2){': ' + detail if detail else ''}", file=sys.stderr)
+
+
+def _write_base_cfg(root, filename, text):
+    """Write a base-commit tool config using its exact filename inside a separate subfolder."""
+    cfg_dir = root / "_base_cfg"
+    cfg_dir.mkdir(exist_ok=True)
+    cfg_file = cfg_dir / filename
+    cfg_file.write_text(text, encoding="utf-8")
+    return cfg_file
+
+
 def ruff_findings(history, latest, ruff_cfg=None, *, repo_config=None):
     """Python lint & format suggestions from ruff (MIT, pip install ruff) if available."""
     cfg = ruff_cfg if ruff_cfg is not None else default_local_config()["python"]["ruff"]
@@ -534,10 +549,10 @@ def ruff_findings(history, latest, ruff_cfg=None, *, repo_config=None):
         staged = _stage(history, latest, PY_EXT, root, tool_label="ruff")
         if not staged:
             return []
+        cfg_file = None
         cfg_args = []
         if repo_config and repo_config[0] and repo_config[1]:
-            cfg_file = root / ("_base_" + repo_config[0])
-            cfg_file.write_text(repo_config[1], encoding="utf-8")
+            cfg_file = _write_base_cfg(root, repo_config[0], repo_config[1])
             cfg_args = ["--config", str(cfg_file)]
         else:
             sel = cfg.get("select") or []
@@ -551,8 +566,9 @@ def ruff_findings(history, latest, ruff_cfg=None, *, repo_config=None):
 
         # 1. ruff check (read-only JSON)
         r = _run_tool([*cmd, "check", "--output-format=json", "--no-fix", "--no-cache", *cfg_args, *staged],
-                      "ruff check")
-        if r is not None and r.stdout.strip():
+                      "ruff check", cwd=root)
+        _warn_tool_exit2(r, "ruff check")
+        if r is not None and r.returncode != 2 and r.stdout.strip():
             try:
                 items = json.loads(r.stdout)
             except ValueError:
@@ -584,11 +600,12 @@ def ruff_findings(history, latest, ruff_cfg=None, *, repo_config=None):
                     found.append(f)
 
         # 2. ruff format --check --diff (read-only)
-        fmt_args = ["--config", str(root / ("_base_" + repo_config[0]))] if (
-            repo_config and repo_config[0] and repo_config[1]
-        ) else (["--line-length", str(cfg["line_length"])] if cfg.get("line_length") else [])
+        fmt_args = ["--config", str(cfg_file)] if cfg_file else (
+            ["--line-length", str(cfg["line_length"])] if cfg.get("line_length") else []
+        )
         rf = _run_tool([*cmd, "format", "--check", "--diff", "--no-cache", *fmt_args, *staged],
-                       "ruff format")
+                       "ruff format", cwd=root)
+        _warn_tool_exit2(rf, "ruff format")
         if rf is not None and rf.returncode == 1 and rf.stdout:
             seen_fmt = set()
             for path, line in _parse_ruff_format_diff(rf.stdout, staged, root):
@@ -713,20 +730,19 @@ def type_checker_findings(history, latest, tc_cfg=None, *, mypy_config_text=None
                     "--follow-imports=silent", "--no-error-summary",
                     "--show-error-codes", "--no-incremental"]
             if mypy_config_text:
-                cfg_file = root / "_base_pyproject.toml"
-                cfg_file.write_text(mypy_config_text, encoding="utf-8")
+                cfg_file = _write_base_cfg(root, "pyproject.toml", mypy_config_text)
                 args += ["--config-file", str(cfg_file)]
             else:
-                empty_cfg = root / "_empty_mypy.ini"
-                empty_cfg.write_text("[mypy]\n", encoding="utf-8")
+                empty_cfg = _write_base_cfg(root, "mypy.ini", "[mypy]\n")
                 args += ["--config-file", str(empty_cfg)]
-            r = _run_tool([*args, *staged], "mypy")
-            return _parse_mypy_json(r.stdout, staged, root, history, latest) if r else []
+            r = _run_tool([*args, *staged], "mypy", cwd=root)
+            _warn_tool_exit2(r, "mypy")
+            return _parse_mypy_json(r.stdout, staged, root, history, latest) if (r and r.returncode != 2) else []
         if name == "pyright":
-            r = _run_tool([*cmd, "--outputjson", *staged], "pyright")
+            r = _run_tool([*cmd, "--outputjson", *staged], "pyright", cwd=root)
             return _parse_pyright_json(r.stdout, staged, root, history, latest) if r else []
         if name == "ty":
-            r = _run_tool([*cmd, "check", "--output-format=concise", *staged], "ty")
+            r = _run_tool([*cmd, "check", "--output-format=concise", *staged], "ty", cwd=root)
             return _parse_ty_concise(r.stdout, staged, root, history, latest) if r else []
     return []
 
@@ -737,6 +753,8 @@ _MD_HEADING_RE = re.compile(r"^(#{1,6})(?:[ \t]+|$)(.*)$")
 _MD_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _MD_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
 _MD_INLINE_CODE_RE = re.compile(r"(`+)([^`]|(?<!`)\1(?!`))*?\1")
+_MD_LIST_RE = re.compile(r"^ {0,3}(?:[-*+]|\d+[.)])[ \t]+")
+_MD_HTML_COMMENT_RE = re.compile(r"<!--.*?-->")
 _MD_CHANGELOG_NAMES = frozenset({"changelog.md", "changes.md", "history.md", "releases.md"})
 
 
@@ -855,6 +873,8 @@ def markdown_builtin_findings(history, latest, md_cfg=None, *, out=None, provide
                 idx = n  # do not misinterpret unclosed frontmatter as headings/fences
 
         in_fence = None  # (char, length, open_line)
+        in_html_comment = False
+        in_list = False
         h1_count = 0
         prev_h_level = 0
         is_changelog = posixpath.basename(path).lower() in _MD_CHANGELOG_NAMES
@@ -880,6 +900,7 @@ def markdown_builtin_findings(history, latest, md_cfg=None, *, out=None, provide
                 fchar, flen = fence_seq[0], len(fence_seq)
                 if in_fence is None:
                     in_fence = (fchar, flen, ln)
+                    in_list = False
                     if not info:
                         emit("MD-FENCE", ln, "note", "style",
                              "Fenced code block is missing a language identifier.",
@@ -891,8 +912,33 @@ def markdown_builtin_findings(history, latest, md_cfg=None, *, out=None, provide
             if in_fence is not None:
                 continue
 
+            # Track HTML comments (single-line and multi-line) before heading/link checks.
+            visible_line = raw_line
+            if in_html_comment:
+                end_pos = visible_line.find("-->")
+                if end_pos < 0:
+                    continue
+                visible_line = visible_line[end_pos + 3:]
+                in_html_comment = False
+            visible_line = _MD_HTML_COMMENT_RE.sub("", visible_line)
+            start_pos = visible_line.find("<!--")
+            if start_pos >= 0:
+                visible_line = visible_line[:start_pos]
+                in_html_comment = True
+
+            # Skip indented code blocks (4+ spaces or leading tab outside a list).
+            is_indented_code = (raw_line.startswith(("    ", "\t")) and not in_list)
+            if raw_line.strip() == "":
+                in_list = False
+            elif _MD_LIST_RE.match(raw_line):
+                in_list = True
+            elif not raw_line.startswith((" ", "\t")):
+                in_list = False
+            if is_indented_code:
+                continue
+
             # Headings: MD-H1 and MD-HLEVEL
-            hm = _MD_HEADING_RE.match(raw_line)
+            hm = _MD_HEADING_RE.match(visible_line)
             if hm:
                 level = len(hm.group(1))
                 if level == 1:
@@ -907,8 +953,8 @@ def markdown_builtin_findings(history, latest, md_cfg=None, *, out=None, provide
                          f"Use H{prev_h_level + 1} (`{'#' * (prev_h_level + 1)}`) instead of jumping to H{level}.")
                 prev_h_level = level
 
-            # MD-LINK: relative file and image links (ignoring inline code spans)
-            scrubbed = _MD_INLINE_CODE_RE.sub(lambda m: " " * len(m.group(0)), raw_line)
+            # MD-LINK: relative file and image links (ignoring inline code spans & HTML comments)
+            scrubbed = _MD_INLINE_CODE_RE.sub(lambda m: " " * len(m.group(0)), visible_line)
             for lm in _MD_LINK_RE.finditer(scrubbed):
                 target = _parse_md_link_target(lm.group(1))
                 if not target:
@@ -922,6 +968,9 @@ def markdown_builtin_findings(history, latest, md_cfg=None, *, out=None, provide
                     emit("MD-LINK", ln, "warning", "docs",
                          f"Relative link '{target}' escapes the repository root.",
                          f"Fix the relative path `{target}` so it stays within the repository.")
+                    continue
+                # Directory links (ending in '/') cannot be checked with read_file(); accept after safe_dest.
+                if target.endswith("/"):
                     continue
                 norm_target = posixpath.normpath(joined)
                 if not norm_target.startswith("/"):
@@ -980,8 +1029,7 @@ def markdown_external_findings(history, latest, md_cfg=None, *, repo_config=None
             return []
         cfg_file = None
         if repo_config and repo_config[0] and repo_config[1]:
-            cfg_file = root / ("_base_" + repo_config[0])
-            cfg_file.write_text(repo_config[1], encoding="utf-8")
+            cfg_file = _write_base_cfg(root, repo_config[0], repo_config[1])
 
         if name == "pymarkdownlnt":
             args = [*cmd]
@@ -994,7 +1042,7 @@ def markdown_external_findings(history, latest, md_cfg=None, *, repo_config=None
                 args += ["--config", str(cfg_file)]
             args += [*staged]
 
-        r = _run_tool(args, name)
+        r = _run_tool(args, name, cwd=root)
         if r is None:
             return []
         rx = re.compile(r"^(?P<file>.+?):(?P<line>\d+)(?::(?P<col>\d+))?:?\s*(?P<rule>MD\d+(?:/[\w-]+)?):?\s*(?P<msg>.+)$")

@@ -202,6 +202,82 @@ class PythonQualityChecks(unittest.TestCase):
         self.assertEqual((by_rule["RUFF-FORMAT"]["tool"], by_rule["RUFF-FORMAT"]["sev"]),
                          ("ruff-format", "note"))
 
+    def test_ruff_uses_exact_pyproject_filename_and_warns_on_exit_2(self):
+        import contextlib
+        import io
+        import subprocess
+        import unittest.mock as m
+        from pathlib import Path
+
+        seen = []
+
+        def fake_run(cmd, label, **kw):
+            seen.append((label, cmd, kw.get("cwd")))
+            return subprocess.CompletedProcess(cmd, 2, "", "ruff config error")
+
+        err = io.StringIO()
+        with m.patch.object(I, "_find_tool", return_value=["ruff"]), \
+                m.patch.object(I, "_run_tool", side_effect=fake_run), \
+                contextlib.redirect_stderr(err):
+            res = I.ruff_findings(
+                {"/a.py": [(1, b"x = 1\n")]}, 1,
+                repo_config=("pyproject.toml", "[tool.ruff]\nline-length = 100\n"),
+            )
+        self.assertEqual(res, [])
+        cfg_idx = seen[0][1].index("--config") + 1
+        cfg_path = Path(seen[0][1][cfg_idx])
+        self.assertEqual(cfg_path.name, "pyproject.toml")
+        self.assertEqual(cfg_path.parent.name, "_base_cfg")
+        self.assertIn("ruff check failed (exit 2): ruff config error", err.getvalue())
+
+    @unittest.skipUnless(I._find_tool("ruff"), "ruff not installed")
+    def test_real_ruff_with_pyproject_repo_config_and_s101_default_ignore(self):
+        history = {"/tests/test_sample.py": [(1, b"import os\ndef f(a=[]):\n    assert a == []\n")]}
+        # With pyproject.toml repo config, ruff must parse [tool.ruff] cleanly and find F401/B006.
+        with_repo = I.ruff_findings(
+            history, 1,
+            repo_config=("pyproject.toml", "[tool.ruff]\nline-length = 100\n[tool.ruff.lint]\nselect = ['F', 'B']\n"),
+        )
+        rules = {f["rule"] for f in with_repo}
+        self.assertIn("F401", rules)
+        self.assertIn("B006", rules)
+
+        # With default config (ignore=['S101']), assert does NOT produce S101.
+        default_res = I.ruff_findings(history, 1)
+        self.assertNotIn("S101", {f["rule"] for f in default_res})
+
+    def test_pyright_and_ty_run_in_staging_root_and_mypy_warns_on_exit_2(self):
+        import contextlib
+        import io
+        import subprocess
+        import unittest.mock as m
+        from pathlib import Path
+
+        cwds = []
+
+        def fake_run(cmd, label, **kw):
+            cwds.append((label, kw.get("cwd")))
+            if label == "mypy":
+                return subprocess.CompletedProcess(cmd, 2, "", "mypy: error: unrecognized arguments: --output=json")
+            return subprocess.CompletedProcess(cmd, 0, "{}", "")
+
+        history = {"/a.py": [(1, b"x = 1\n")]}
+        for tool in ("pyright", "ty"):
+            with m.patch.object(I, "_select_type_checker", return_value=(tool, [tool])), \
+                    m.patch.object(I, "_run_tool", side_effect=fake_run):
+                I.type_checker_findings(history, 1, {"enabled": True, "tool": tool})
+        for label, cwd in cwds:
+            self.assertIsNotNone(cwd, label)
+            self.assertNotEqual(Path(cwd).resolve(), Path.cwd().resolve())
+
+        err = io.StringIO()
+        with m.patch.object(I, "_select_type_checker", return_value=("mypy", ["mypy"])), \
+                m.patch.object(I, "_run_tool", side_effect=fake_run), \
+                contextlib.redirect_stderr(err):
+            res = I.type_checker_findings(history, 1, {"enabled": True, "tool": "mypy"})
+        self.assertEqual(res, [])
+        self.assertIn("mypy failed (exit 2): mypy: error: unrecognized arguments", err.getvalue())
+
     def test_mypy_json_parsing_and_plugin_config_rejection(self):
         import json
         import subprocess
@@ -317,6 +393,24 @@ class MarkdownValidation(unittest.TestCase):
         self.assertEqual([f["rule"] for f in findings], ["MD-FRONTMATTER"])
         self.assertEqual(findings[0]["sev"], "warning")
         self.assertEqual(findings[0]["category"], "bug")
+
+    def test_markdown_links_skip_indented_code_html_comments_and_directory_links(self):
+        md = (
+            "# Guide\n"
+            "\n"
+            "    [indented code](nope.md)\n"
+            "\n"
+            "<!-- [single line html comment](gone.md) -->\n"
+            "<!--\n"
+            "[multi line html comment](gone2.md)\n"
+            "-->\n"
+            "See [docs dir](docs/) and [bad escape](../../etc/).\n"
+        )
+        history = {"/docs/guide.md": [(1, md.encode())]}
+        findings = I.markdown_builtin_findings(history, 1)
+        links = [f["msg"] for f in findings if f["rule"] == "MD-LINK"]
+        self.assertEqual(len(links), 1)
+        self.assertIn("escapes", links[0])
 
     def test_external_markdown_linter_parsing(self):
         import subprocess
