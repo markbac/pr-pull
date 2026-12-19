@@ -3,13 +3,13 @@ import json
 import sys
 from pathlib import Path
 
-from .providers import PostError, as_provider, open_provider, target_info
+from .providers import PostError, as_provider, open_provider, provider_class_for, target_info
 
 
 STATUSES = {"active", "fixed", "wontFix", "closed", "byDesign", "pending"}
 
 
-def check_draft(d, statuses=None):
+def check_draft(d, statuses=None, *, string_thread_ids=False):
     """Return a problem description, or None if the draft is well formed."""
     allowed = STATUSES if statuses is None else statuses
     if not isinstance(d, dict):
@@ -20,7 +20,11 @@ def check_draft(d, statuses=None):
     if status is not None and status not in allowed:
         return f"unknown status {status!r}"
     if kind == "reply":
-        if type(d.get("threadId")) is not int:
+        tid = d.get("threadId")
+        if string_thread_ids:
+            if not ((isinstance(tid, str) and tid.strip() != "") or type(tid) is int):
+                return "reply needs a threadId"
+        elif type(tid) is not int:
             return "reply needs a numeric threadId"
         if not has_text and not status:
             return "empty reply"
@@ -42,7 +46,7 @@ def check_draft(d, statuses=None):
     return None
 
 
-def describe_draft(d, threads):
+def describe_draft(d, threads, *, supports_tracking_id=True):
     text = (d.get("text") or "").strip()
     quoted = "\n".join("      > " + line for line in text.splitlines()) if text else ""
     if d["kind"] == "reply":
@@ -60,12 +64,13 @@ def describe_draft(d, threads):
         where = f"{d['path']}{spot or ' (whole file)'} (iteration {d['iter']})"
     else:
         where = "the PR (general)"
-    warn = "" if d.get("tid") or not d.get("path") else "  [no tracking id: may show detached in ADO]"
+    warn = "" if (not supports_tracking_id or d.get("tid") or not d.get("path")) else "  [no tracking id: may show detached in ADO]"
     return f"New comment on {where}{warn}\n{quoted}"
 
 
 def post_main(args, target, base_repo=None):
     """Post drafted replies, comments and status changes, after showing them and asking."""
+    cls = provider_class_for(target, base_repo)
     pr_id, repo_label = target_info(target, base_repo)
     try:
         data = json.loads(Path(args.post).read_text(encoding="utf-8"))
@@ -78,7 +83,12 @@ def post_main(args, target, base_repo=None):
         sys.exit(f"{args.post} is for PR {data.get('pr')} in {data.get('repo')}, "
                  f"not PR {pr_id} in {repo_label}.")
     pending = [d for d in items if not (isinstance(d, dict) and d.get("posted"))]
-    problems = [f"Draft {n}: {check_draft(d)}" for n, d in enumerate(pending, 1) if check_draft(d)]
+    statuses = cls.valid_statuses or None
+    problems = [
+        f"Draft {n}: {err}"
+        for n, d in enumerate(pending, 1)
+        if (err := check_draft(d, statuses=statuses, string_thread_ids=cls.string_thread_ids))
+    ]
     if problems:
         sys.exit("\n".join(problems))
     if not pending:
@@ -96,7 +106,7 @@ def post_main(args, target, base_repo=None):
 
     print(f"\nAbout to post to PR {pr_id} ({provider.repo_label}), as the owner of the write token:\n")
     for n, d in enumerate(pending, 1):
-        print(f"{n}. {describe_draft(d, threads)}\n")
+        print(f"{n}. {describe_draft(d, threads, supports_tracking_id=provider.supports_tracking_id)}\n")
     if input(f"Post these {len(pending)} item(s)? Type 'yes' to continue: ").strip().lower() != "yes":
         sys.exit("Cancelled. Nothing was posted.")
 

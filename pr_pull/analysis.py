@@ -109,6 +109,42 @@ def parse_cppcheck_xml(text, src):
 
 
 CSTAT_SEV = {"high": "error", "medium": "warning", "low": "note"}
+CODEQUALITY_SEV = {"blocker": "error", "critical": "error", "major": "warning",
+                   "minor": "note", "info": "note"}
+
+
+def parse_codequality(doc, src):
+    """GitLab Code Quality (Code Climate) JSON array."""
+    out = []
+    if not isinstance(doc, list):
+        return out
+    for item in doc:
+        if not isinstance(item, dict):
+            continue
+        loc = item.get("location") or {}
+        path = loc.get("path") or ""
+        lines = loc.get("lines") or {}
+        pos = (loc.get("positions") or {}).get("begin") or {}
+        line = lines.get("begin") or pos.get("line")
+        col = pos.get("column")
+        if not path and not item.get("description"):
+            continue
+        out.append(finding(
+            raw=path,
+            line=int(line) if isinstance(line, int) or str(line or "").isdigit() else None,
+            col=int(col) if isinstance(col, int) or str(col or "").isdigit() else None,
+            sev=CODEQUALITY_SEV.get(str(item.get("severity", "")).lower(), "warning"),
+            rule=item.get("check_name") or "",
+            msg=item.get("description") or "",
+            src=src,
+            tool="Code Quality",
+        ))
+    return out
+
+
+def _is_codequality(doc):
+    return (isinstance(doc, list)
+            and any(isinstance(x, dict) and "location" in x and "description" in x for x in doc))
 
 
 def parse_cstat_diff(doc, src):
@@ -136,6 +172,8 @@ def parse_member(name, data, src):
             return None
         if isinstance(doc, dict) and "new_warnings" in doc:
             return parse_cstat_diff(doc, src)
+        if _is_codequality(doc):
+            return parse_codequality(doc, src)
         return parse_sarif(doc, src) if isinstance(doc, dict) and "runs" in doc else None
     if lower.endswith(".xml"):
         found = parse_cppcheck_xml(text, src)
@@ -167,6 +205,14 @@ def parse_member_with(parser, name, data, src):
             return None
         if isinstance(doc, dict) and any(k in doc for k in ("new_warnings", "changed_warnings", "unchanged_warnings")):
             return parse_cstat_diff(doc, src)
+        return None
+    if parser == "codequality":
+        try:
+            doc = json.loads(text)
+        except ValueError:
+            return None
+        if isinstance(doc, list) and (not doc or _is_codequality(doc)):
+            return parse_codequality(doc, src)
         return None
     if parser == "cppcheck":
         if "<!DOCTYPE" in text or "<!ENTITY" in text:

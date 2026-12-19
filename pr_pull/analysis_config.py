@@ -9,7 +9,7 @@ CONFIG_FILENAME = ".pr_pull.json"
 DEFAULT_ARTIFACT_RE = r"(?i)analy|lint|sarif|static|cppcheck|tidy|misra|polyspace|codeql|scan|report"
 
 PROVIDERS = ("ado", "gitlab", "github")
-PARSERS = ("auto", "sarif", "cppcheck", "text", "cstat")
+PARSERS = ("auto", "sarif", "cppcheck", "text", "cstat", "codequality")
 
 _ALLOWED_SECTION_KEYS = {
     "ado": frozenset({"pipelines", "steps", "jobs", "artifacts"}),

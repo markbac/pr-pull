@@ -143,7 +143,7 @@ Example `.pr_pull.json`:
 - `pipelines` (or `workflows` for GitHub) and `steps` (or `jobs`): `null` or omitted means all; a list of regular expressions keeps matching names; an empty list `[]` disables reading them.
 - `artifacts`: `null` or omitted uses the built-in artifact pattern; `[]` skips artifact downloads; otherwise a list of objects with:
   - `name` (required): regular expression matching the artifact name
-  - `parser` (optional, default `"auto"`): one of `"auto"`, `"sarif"`, `"cppcheck"`, `"text"`, `"cstat"`
+  - `parser` (optional, default `"auto"`): one of `"auto"`, `"sarif"`, `"cppcheck"`, `"text"`, `"cstat"`, `"codequality"`
   - `files` (optional): regular expression filtering file paths inside the artifact zip
 
 ## Pulling updates while you review (`--serve`)
