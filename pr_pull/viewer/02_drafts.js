@@ -5,7 +5,7 @@ const persist=()=>{try{localStorage.setItem(KEY,JSON.stringify(drafts))}catch(e)
 const iterSha=id=>{const it=(D.iterations||[]).find(x=>x.id===id);return (it&&it.sha)||undefined};
 const addDraft=d=>{if(d.kind==='new'&&d.path&&!d.commit&&d.iter){const s=iterSha(d.iter);if(s)d.commit=s}drafts.push(d);persist();render()};
 const rmDraft=d=>{drafts=drafts.filter(x=>x!==d);persist();render()};
-const statusOpts=()=>[['','No status change'],...(prov().statuses||DEFAULT_PROV.statuses)];
+const statusOpts=()=>[['','No status change'],...prov().statuses];
 function editor(o){
  const ta=el('textarea',{rows:'3',placeholder:o.placeholder||'Write a comment'});if(o.value)ta.value=o.value;
  const sel=o.status?el('select',{},statusOpts().map(([v,l])=>el('option',{value:v},l))):null;

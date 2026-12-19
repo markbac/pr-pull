@@ -93,7 +93,7 @@ function init(){
     el('label',{},'Severity ',el('select',{id:'sev'},[['error','High'],['warning','High and medium'],['all','All incl. low']].map(([v,l])=>el('option',{value:v},l)))),
     el('label',{},'Category ',el('select',{id:'cat'})),
     ...(hasStatus()?[el('label',{},'Status ',el('select',{id:'show',title:'New in this '+P.request+', changed, or already there'},SHOW().map(([v,l])=>el('option',{value:v},l))))]:[]))):
-   el('span',{class:'mut',title:'No static analysis builds were found, or the token lacks build read access'},'No static analysis'));
+   el('span',{class:'mut',title:P.build_hint},'No static analysis'));
  const am=$('#bar details.menu');if(am)$('#hacts').prepend(am);
  $('#hacts').append(...[D.live?el('label',{class:'chip',title:'Every minute, check the server for new pushes, comments and '+P.changes_label+' and offer to pull them'},el('input',{type:'checkbox',id:'watch'}),' Watch server'):null,
   D.live?el('button',{onclick:refreshNow,title:'Pull any new pushes, comments, '+P.changes_label+' and builds from the server now'},'Pull updates'):null,

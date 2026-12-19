@@ -12,7 +12,7 @@ def build_data(pr, iterations, files, history, views, repo_label, analysis=None,
     """Everything the viewer page shows, as a JSON-able dict."""
     kinds = {c["path"]: c["change"] for c in files}
     tids = {c["path"]: c.get("tracking_id") for c in files}
-    meta = provider_meta(provider) if isinstance(provider, str) else provider
+    meta = provider_meta(provider)
 
     def text(data):
         return None if data is None else data.decode("utf-8", "replace")

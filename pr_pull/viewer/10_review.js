@@ -85,7 +85,7 @@ function reviewPanels(m){
  m.append(el('h3',{},'Review activity'),el('p',{},
   [...stat].map(([k,v])=>v+' '+k).join(', ')||'No comment threads yet',
   '. ',quiet+' of '+files.length+' files have no comments. ',
-  ageDays!=null&&(prov().open_pr_states||['active']).includes(D.pr.status)?'Open for '+ageDays+' day'+(ageDays===1?'':'s')+'. ':'',
+  ageDays!=null&&prov().open_pr_states.includes(D.pr.status)?'Open for '+ageDays+' day'+(ageDays===1?'':'s')+'. ':'',
   gaps.length?'Updates: '+gaps.join(', ')+'.':''),
   by.size?el('p',{class:'mut'},'Comments by person: '+[...by].sort((x,y)=>y[1]-x[1]).map(([a,n])=>a+' '+n).join(', ')):null);
  // where to look first

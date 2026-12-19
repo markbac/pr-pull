@@ -4,8 +4,7 @@ const $=s=>document.querySelector(s);
 const SEVL={error:'High',warning:'Medium',note:'Low'};
 const sevBadge=s=>el('span',{class:'sevb '+s},SEVL[s]||s);
 const latestId=()=>D.iterations.length?D.iterations[D.iterations.length-1].id:0;
-const DEFAULT_PROV={name:'ado',label:'Azure DevOps',request:'PR',request_full:'Pull request',iter:'iteration',iters:'iterations',iter_short:'Iter',reviewers_label:'Reviewers',changes_label:'votes',open_status:'active',open_label:'active',statuses:[['fixed','Resolved'],['wontFix',"Won't fix"],['closed','Closed'],['byDesign','By design'],['active','Active'],['pending','Pending']],separate_write_token:true,history_url_style:'ado',open_pr_states:['active']};
-const prov=()=>D.provider||DEFAULT_PROV;
+const prov=()=>D.provider;
 const cap=s=>s?s[0].toUpperCase()+s.slice(1):'';
 const isOpenThread=t=>t.status===prov().open_status;
 const st={file:-1,from:0,to:latestId(),split:true,full:false,ws:true,rf:true,wd:true,tab:'diff',q:'',hideRev:false,an:'changed',show:'all',anf:{cat:'all',sev:'warning',text:'',inPr:true,changed:true,iter:null}}; // file: -1 overview, -2 drafts, -3 analysis

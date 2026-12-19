@@ -47,7 +47,7 @@ def check_draft(d, statuses=None, *, string_thread_ids=False):
 
 
 def describe_draft(d, threads, *, supports_tracking_id=True, provider="ado"):
-    meta = provider_meta(provider) if isinstance(provider, str) else provider
+    meta = provider_meta(provider)
     text = (d.get("text") or "").strip()
     quoted = "\n".join("      > " + line for line in text.splitlines()) if text else ""
     if d["kind"] == "reply":

@@ -1,4 +1,5 @@
 """Comment threads and the summary.md report."""
+from .providers.base import provider_meta
 
 
 def thread_views(threads):
@@ -24,8 +25,7 @@ def thread_views(threads):
 
 
 def render(pr, files, views, iterations, analysis=None, provider="ado"):
-    from .providers.base import provider_meta
-    meta = provider_meta(provider) if isinstance(provider, str) else provider
+    meta = provider_meta(provider)
     it_word = meta["iter"]
     iters_cap = meta["iters"].capitalize()
     out = [f"# {meta['request_full']} {pr['id']}: {pr['title']}", ""]

@@ -88,11 +88,15 @@ class GitLabPullAndAnalysis(unittest.TestCase):
             {"name": "Rev", "vote": "approved", "required": False},
             {"name": "Other", "vote": "no vote", "required": False},
         ])
-        # System discussion hidden from viewer views; diff discussion mapped to iter 1, line 2.
-        self.assertEqual(len(self.bundle["views"]), 1)
-        v = self.bundle["views"][0]
+        # System discussion hidden from viewer views; diff discussion mapped to iter 1, line 2,
+        # and non-resolvable individual_note discussion gets status "comment" (not "unresolved").
+        self.assertEqual(len(self.bundle["views"]), 2)
+        by_id = {v["id"]: v for v in self.bundle["views"]}
+        v = by_id["d1a2b3c4d5e6"]
         self.assertEqual((v["id"], v["path"], v["line"], v["side"], v["iter"], v["status"]),
                          ("d1a2b3c4d5e6", "/a.c", 2, "right", 1, "unresolved"))
+        n = by_id["note777"]
+        self.assertEqual((n["path"], n["status"]), ("(general)", "comment"))
 
     def test_static_analysis_logs_opt_in_codequality_and_report_only_note(self):
         a = self.bundle["analysis"]
@@ -152,7 +156,7 @@ class GitLabPullAndAnalysis(unittest.TestCase):
         raw_pr = json.loads((self.out / "pr.json").read_text(encoding="utf-8"))
         raw_threads = json.loads((self.out / "threads.json").read_text(encoding="utf-8"))
         self.assertEqual(raw_pr["iid"], 5)
-        self.assertEqual(len(raw_threads), 2)
+        self.assertEqual(len(raw_threads), 3)
 
     def test_config_file_in_base_commit_enables_passing_job_logs_and_filters_artifacts(self):
         cfg = json.dumps({

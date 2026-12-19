@@ -76,7 +76,7 @@ def _sample_bundle(provider_name):
         make_thread(id=11, status="fixed" if provider_name == "ado" else "resolved", path="/src/a.c", line=1, iter=1,
                     comments=[make_comment(id=2, author="bob", created="2026-04-01T11:05:00Z", text="Done")]),
     ]
-    if provider_name == "github":
+    if provider_name in ("github", "gitlab"):
         threads.append(make_thread(
             id="ic-99", status="comment", path="(general)", iter=0,
             comments=[make_comment(id=99, author="carol", created="2026-04-01T11:10:00Z", text="General note")],
@@ -100,12 +100,23 @@ class ProviderWordingAndStatuses(unittest.TestCase):
             self.assertEqual(meta["iter"], expected_iter)
             self.assertEqual(len(meta["statuses"]), expected_statuses)
 
-    def test_rendered_page_has_no_ado_only_messages(self):
-        for name in ("gitlab", "github"):
+    def test_rendered_page_has_provider_specific_hints_and_no_ado_leaks(self):
+        pr, iters, files, history, threads = _sample_bundle("ado")
+        ado_page = viewer.render_page(viewer.build_data(pr, iters, files, history, threads, "org/repo", provider="ado"))
+        self.assertIn("Code (Read & write)", ado_page)
+        self.assertIn("Build (Read)", ado_page)
+
+        for name, tok_scope, bld_scope in (
+            ("gitlab", "api scope", "read_api"),
+            ("github", "repo scope", "actions"),
+        ):
             pr, iters, files, history, threads = _sample_bundle(name)
             data = viewer.build_data(pr, iters, files, history, threads, "org/repo", provider=name)
             page = viewer.render_page(data)
+            self.assertIn(tok_scope, data["provider"]["token_hint"])
+            self.assertIn(bld_scope, data["provider"]["build_hint"])
             self.assertNotIn("Build (Read)", page)
+            self.assertNotIn("Code (Read & write)", page)
             self.assertNotIn("may show detached in ADO", page)
             blob = re.search(r'<script id="data" type="application/json">(.*?)</script>', page, re.S).group(1)
             self.assertNotIn("Azure DevOps", blob)

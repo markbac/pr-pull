@@ -76,10 +76,7 @@ function livePanel(m){
  if(!D.live.hasWriteToken){
   const tok=el('input',{type:'password',placeholder:(P.separate_write_token?'Write token':'Access token'),style:'width:320px',autocomplete:'off'});
   const rem=el('input',{type:'checkbox'});
-  const hint=P.separate_write_token
-   ?'Posting needs a token with write access. It is sent only to your '+P.label+' server, via this local page.'
-   :'Posting needs an access token for '+P.label+'. It is sent only to '+P.label+', via this local page.';
-  m.append(el('div',{class:'ed'},el('p',{},hint),tok,' ',el('label',{},rem,' Remember on this computer'),' ',
+  m.append(el('div',{class:'ed'},el('p',{},P.token_hint),tok,' ',el('label',{},rem,' Remember on this computer'),' ',
    el('button',{onclick:async()=>{try{await call('/api/token',{token:tok.value,remember:rem.checked});D.live.hasWriteToken=true;flash('Token accepted.');render()}catch(e){flash(e.message,true)}}},'Use token')));
   return;
  }

@@ -119,6 +119,8 @@ PROVIDER_META = {
         "separate_write_token": True,
         "history_url_style": "ado",
         "open_pr_states": ["active"],
+        "token_hint": "Posting needs a token with Code (Read & write). It is sent only to your own ADO server, via this local page.",
+        "build_hint": "No static analysis builds were found, or the PAT needs Build (Read)",
     },
     "gitlab": {
         "name": "gitlab",
@@ -139,6 +141,8 @@ PROVIDER_META = {
         "separate_write_token": False,
         "history_url_style": "gitlab",
         "open_pr_states": ["opened"],
+        "token_hint": "Posting needs a GitLab access token with api scope. It is sent only to your GitLab server, via this local page.",
+        "build_hint": "No static analysis pipelines were found, or the token needs read_api or api scope",
     },
     "github": {
         "name": "github",
@@ -159,6 +163,8 @@ PROVIDER_META = {
         "separate_write_token": False,
         "history_url_style": "github",
         "open_pr_states": ["open", "draft"],
+        "token_hint": "Posting needs a GitHub token with repo scope (or pull requests write). It is sent only to GitHub, via this local page.",
+        "build_hint": "No static analysis workflow runs were found, or the token lacks actions or checks read access",
     },
 }
 

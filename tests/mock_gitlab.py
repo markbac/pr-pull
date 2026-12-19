@@ -76,6 +76,7 @@ COMPARE_DIFFS = {
 DISCUSSIONS = [
     {
         "id": "d1a2b3c4d5e6",
+        "individual_note": False,
         "notes": [{
             "id": 101,
             "system": False,
@@ -96,7 +97,20 @@ DISCUSSIONS = [
         }],
     },
     {
+        "id": "note777",
+        "individual_note": True,
+        "notes": [{
+            "id": 103,
+            "system": False,
+            "resolvable": False,
+            "author": {"name": "Rev", "username": "rev"},
+            "body": "General MR comment",
+            "created_at": "2026-12-01T11:02:00Z",
+        }],
+    },
+    {
         "id": "sys999",
+        "individual_note": True,
         "notes": [{
             "id": 102,
             "system": True,
