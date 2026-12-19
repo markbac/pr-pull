@@ -1,24 +1,26 @@
-"""Pull an Azure DevOps Server pull request: details, changed files and comments.
+"""Pull a pull or merge request (Azure DevOps Server, github.com, gitlab.com): details, changed files and comments.
 
 Usage:
-    python pr_pull.py <PR URL or PR number> [-o OUTDIR] [--keep-history] [--api-version 5.0]
-    python pr_pull.py --set-pat        # first-time setup, or replace the saved PAT
-    python pr_pull.py --add-repo NAME <repo or PR URL>   # save a repo, make it the default
+    python pr_pull.py <PR/MR URL or number> [-o OUTDIR] [--keep-history] [--api-version 5.0]
+    python pr_pull.py --set-pat        # first-time setup, or replace the saved token
+    python pr_pull.py --add-repo NAME <repo or PR/MR URL>   # save a repo, make it the default
     python pr_pull.py 123 --repo NAME  # bare number against a saved repo
     python pr_pull.py --list-repos
     python pr_pull.py 123 --analysis      # include static analysis findings from the pipeline
-    python pr_pull.py 123 --analysis-info # list what the pipeline publishes, then exit
+    python pr_pull.py 123 --analysis-info # show active analysis config and pipeline outputs, then exit
     python pr_pull.py 123 --serve         # local web UI: browse, comment, post, then quit
     python pr_pull.py 123 --versions   # also the original, each iteration, and diffs
     python pr_pull.py 123 --html       # as --versions, plus review.html viewer
     python pr_pull.py 123 --post drafts.json   # post replies/comments drafted in the viewer
 
-A full PR URL always works for any repo. A bare number uses the default saved
-repo (nothing is built in, save one with --add-repo). The PAT needs the Code (Read) scope.
-It is taken from the ADO_PAT environment variable, else from the saved copy
-(one per server, in a file only you can read), else prompted for. If the
-server rejects it (expired or revoked) you are prompted for a new one and
-it is saved. Standard library only.
+A full PR/MR URL always works for any repo (provider is chosen from the URL host). A bare
+number uses the default saved repo (save one with --add-repo).
+Authentication:
+  - Azure DevOps Server: ADO_PAT env var, else saved PAT (--set-pat), else prompt.
+    Optional separate write token via ADO_PAT_WRITE or --set-write-pat.
+  - GitHub (github.com): GITHUB_TOKEN env var, else `gh auth token`, else saved token, else prompt.
+  - GitLab (gitlab.com): GITLAB_TOKEN env var, else `glab`, else saved token, else prompt.
+  Nothing is saved when an environment variable or CLI supplies the token. Standard library only.
 """
 import argparse
 import re
@@ -46,13 +48,14 @@ def main():
                     help="saved repo to use when giving a bare PR number")
     ap.add_argument("--list-repos", action="store_true", help="show saved repos")
     ap.add_argument("--set-pat", action="store_true",
-                    help="enter and save a PAT (first-time setup or replacement)")
+                    help="enter and save a token (first-time setup or replacement)")
     ap.add_argument("-o", "--out", help="output directory (default pr-<id>)")
     ap.add_argument("--post", metavar="FILE",
                     help="post the replies, comments and status changes in a drafts file "
                          "exported from review.html (asks for confirmation first)")
     ap.add_argument("--set-write-pat", action="store_true",
-                    help="enter and save the Code (Read & write) PAT used by --post")
+                    help="enter and save the Azure DevOps write PAT used by --post "
+                         "(GitHub and GitLab reuse the main token with confirmation)")
     ap.add_argument("--serve", action="store_true",
                     help="start a local web page (127.0.0.1) to browse the PR, draft comments "
                          "and post them upstream; stop with Ctrl+C or Quit in the page")
@@ -95,7 +98,7 @@ def main():
                     help="write each run to <outdir>/<timestamp>/ instead of "
                          "replacing the previous snapshot")
     ap.add_argument("--api-version", default="5.0",
-                    help="5.0/5.1 for Server 2019, 6.0 for 2020, 7.0 for 2022+")
+                    help="Azure DevOps API version: 5.0/5.1 for Server 2019, 6.0 for 2020, 7.0 for 2022+")
     args = ap.parse_args()
 
     if args.install_tools:
