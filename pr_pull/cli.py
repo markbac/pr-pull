@@ -8,6 +8,9 @@ Usage:
     python pr_pull.py --list-repos
     python pr_pull.py 123 --analysis      # include static analysis findings from the pipeline
     python pr_pull.py 123 --analysis-info # show active analysis config and pipeline outputs, then exit
+    python pr_pull.py 123 --cstdcheck     # run built-in C coding standards checks (implies --versions)
+    python pr_pull.py 123 --cstdcheck-config FILE  # custom .cstdcheck.yml or JSON config
+    python pr_pull.py --print-cstdcheck-config     # print the default commented .cstdcheck.yml
     python pr_pull.py 123 --serve         # local web UI: browse, comment, post, then quit
     python pr_pull.py 123 --versions   # also the original, each iteration, and diffs
     python pr_pull.py 123 --html       # as --versions, plus review.html viewer
@@ -65,7 +68,8 @@ def main():
                     help="with --serve, do not open the browser automatically")
     ap.add_argument("--analysis", action="store_true",
                     help="read static analysis findings from the PR's pipeline runs (build "
-                         "warnings and report artifacts); now the default, needs Build (Read)")
+                         "warnings and report artifacts); this is the default and needs "
+                         "build/pipeline read access")
     ap.add_argument("--no-analysis", action="store_true",
                     help="skip static analysis findings")
     ap.add_argument("--update", action="store_true",

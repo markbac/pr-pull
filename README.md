@@ -43,7 +43,7 @@ There is no separate write token on GitHub or GitLab: the explicit confirmation 
 
 - **Side-by-side and unified diffs** across the original base and every iteration, version, or commit, with whitespace ignoring, C-like reformatting detection, syntax highlighting, and word highlights
 - **Inline comments and safe posting:** view threads in place, draft replies, resolve/set status (matched to each provider), add new line/file/general comments, and post after explicit confirmation
-- **Static analysis:** combines CI pipeline warnings, Check Run annotations, and artifacts (SARIF, cppcheck XML, GCC/IAR text, C-STAT diff reports, GitLab Code Quality) with built-in checks and optional `cppcheck`, `flawfinder`, and `lizard`
+- **Static analysis:** combines CI pipeline warnings, Check Run annotations, and artifacts (SARIF, cppcheck XML, GCC/MSVC/IAR text, C-STAT diff reports, GitLab Code Quality) with built-in C/Python/Markdown checks, built-in `cstdcheck`, and optional `ruff`, `mypy`/`pyright`/`ty`, `pymarkdownlnt`/`markdownlint-cli2`, `cppcheck`, `flawfinder`, and `lizard`. Findings that include a suggestion display a "Suggestion:" line and pre-fill it when you click **Comment**.
 - **Review aids:** churn, complexity, target-branch file history, a "where to look first" ranking, an editable review checklist with automatic hints, rule-based suggested comments, full PR/MR search (`/`), and Markdown summary export
 - **Live updates (`--serve`):** watch for new pushes, comments, and reviews/approvals and pull updates in place without losing drafts or review progress
 - **Accessible light & dark UI:** follows your system theme with WCAG AA contrast
@@ -60,7 +60,7 @@ by your user profile permissions only, so use a short-lived, narrowly scoped tok
 ## Layout
 
 - `pr_pull.py`, `pr_pull.ps1`: launchers
-- `pr_pull/`: the package (`providers/{base,ado,gitlab,github}`, `config`, `pull`, `versions`, `analysis`, `analysis_config`, `cstdcheck`, `insight`, `report`, `post`, `server`, `viewer`, `update`)
+- `pr_pull/`: the package (`providers/{base,ado,gitlab,github}`, `api`, `config`, `pull`, `versions`, `progress`, `analysis`, `analysis_config`, `cstdcheck`, `insight`, `report`, `post`, `server`, `viewer`, `update`)
 - `pr_pull/viewer/`: page template, stylesheet and numbered JavaScript parts, assembled into one page
 - `docs/`: [User Guide](docs/user-guide.md), [Architecture](docs/architecture.md), and screenshots (`docs/images/`)
 - `tests/`: unit and end-to-end tests against fake Azure DevOps, GitHub and GitLab servers
@@ -114,14 +114,14 @@ Alongside the built-in checks, the tool runs these on the latest version of the 
 
 - `pip install lizard` (MIT): functions with complexity of 15 or more (30 or more is High), 150 or more lines of code, or 8 or more parameters, in C, C++ and Python. A function counts as new in this PR if any of its lines were added.
 - `pip install flawfinder` (GPL-2): risky C and C++ calls such as `strcpy` and `sprintf`, with CWE numbers. Level 4 and 5 are High, level 3 is Medium, level 2 is Low.
-- `pip install ruff` (MIT): Python linting (`E`, `W`, `F`, `I`, `UP`, `B`, `S`, `SIM`) and formatting checks (`ruff-format`), read-only with safe base-commit `pyproject.toml` `[tool.ruff]` support.
-- `mypy` / `pyright` / `ty`: optional Python type checking when installed on `PATH`.
-- `cppcheck` (GPL-3): as before, if it is on your PATH.
-- **Built-in Markdown checks** (stdlib, always available): heading structure (`MD-H1`, `MD-HLEVEL`), code fences (`MD-FENCE`, `MD-UNCLOSED`), trailing whitespace (`MD-WS`), YAML frontmatter (`MD-FRONTMATTER`), and broken or escaping relative links (`MD-LINK`), plus optional `pymarkdownlnt` / `markdownlint-cli2`. Configure under the optional `"local"` section of `.pr_pull.json`.
+- `pip install ruff` (MIT): Python linting (`E`, `W`, `F`, `I`, `UP`, `B`, `S`, `SIM`, with `S101` ignored by default) and formatting checks (`ruff-format`), read-only with safe base-commit `ruff.toml`, `.ruff.toml` or `pyproject.toml` `[tool.ruff]` support.
+- `mypy` / `pyright` / `ty`: optional Python type checking when installed on `PATH` (changed files only; base `[tool.mypy]` tables with `plugins` are ignored).
+- `cppcheck` (GPL-3): C and C++ static analysis on `.c`, `.cc` and `.cpp` files (`--enable=warning,style,portability --inline-suppr`) when installed on `PATH`.
+- **Built-in checks (stdlib, always available):** Python syntax (`LOCAL-PY-SYNTAX`), bare `except:` (`LOCAL-PY-BARE-EXCEPT`) and AST complexity; C banned functions (`LOCAL-BANNED-FUNC`) and approximate complexity; cross-language tabs, trailing whitespace, long lines and TODO markers; and Markdown validation (`MD-H1`, `MD-HLEVEL`, `MD-FENCE`, `MD-UNCLOSED`, `MD-WS`, `MD-FRONTMATTER`, `MD-LINK`), plus optional `pymarkdownlnt` / `markdownlint-cli2`. Configure Python and Markdown local checks under the optional `"local"` section of `.pr_pull.json`.
 
 `pr_pull.ps1` installs lizard, flawfinder and ruff for the current user the first time it runs (`pip install --user`), and carries on without them if that fails. Set `PR_PULL_NO_INSTALL=1` (or `ADO_PR_PULL_NO_INSTALL=1`) to stop it trying. From Python, `python pr_pull.py --install-tools` does the same.
 
-Their findings appear on the Analysis page under their own tool names, with the same Category, Severity and "new in this PR" filters as the pipeline results.
+Their findings appear on the Analysis page under their own tool names, with Category, Severity, "new in this PR" filters, and a "Suggestion:" line (pre-filled into drafts when you click **Comment**) where available. See the [User Guide](docs/user-guide.md) for full Python, C/C++ and Markdown review coverage.
 
 ## Built-in C coding standards checker (`cstdcheck`)
 
@@ -173,16 +173,50 @@ Example `.pr_pull.json`:
     "artifacts": [
       {"name": "analysis-.*", "parser": "sarif"}
     ]
+  },
+  "local": {
+    "python": {
+      "ruff": {
+        "enabled": true,
+        "select": ["E", "W", "F", "I", "UP", "B", "S", "SIM"],
+        "ignore": ["S101"],
+        "line_length": 88,
+        "use_repo_config": true
+      },
+      "type_checker": {
+        "enabled": true,
+        "tool": "auto"
+      }
+    },
+    "markdown": {
+      "enabled": true,
+      "builtin": true,
+      "external": "auto",
+      "ignore_files": ["CHANGELOG.md", "**/generated/**"],
+      "use_repo_config": true,
+      "rules": {
+        "MD-H1": true,
+        "MD-HLEVEL": true,
+        "MD-FENCE": true,
+        "MD-UNCLOSED": true,
+        "MD-WS": true,
+        "MD-FRONTMATTER": true,
+        "MD-LINK": true
+      }
+    }
   }
 }
 ```
 
-- Top-level keys are provider names: `ado`, `gitlab`, `github`. Missing sections fall back to built-in defaults.
+- Top-level keys are provider names (`ado`, `gitlab`, `github`) plus optional `cstdcheck` and `local` sections. Missing sections fall back to built-in defaults.
 - `pipelines` (or `workflows` for GitHub) and `steps` (or `jobs`): `null` or omitted means all; a list of regular expressions keeps matching names; an empty list `[]` disables reading them.
 - `artifacts`: `null` or omitted uses the built-in artifact pattern; `[]` skips artifact downloads; otherwise a list of objects with:
   - `name` (required): regular expression matching the artifact name
   - `parser` (optional, default `"auto"`): one of `"auto"`, `"sarif"`, `"cppcheck"`, `"text"`, `"cstat"`, `"codequality"`
   - `files` (optional): regular expression filtering file paths inside the artifact zip
+- `local.python.ruff`: `enabled`, `select`, `ignore` (defaults to `["S101"]`), `line_length`, `use_repo_config` (when `true`, base-commit `ruff.toml`, `.ruff.toml` or `[tool.ruff]` in `pyproject.toml` replaces `select`/`ignore`/`line_length`).
+- `local.python.type_checker`: `enabled`, `tool` (`"auto"` tries `mypy` -> `pyright` -> `ty`, or explicit `"mypy"`, `"pyright"`, `"ty"`, `"none"`). Base `[tool.mypy]` tables are used only when they do not specify `plugins`.
+- `local.markdown`: `enabled`, `builtin`, `external` (`"auto"` tries `pymarkdownlnt` -> `markdownlint-cli2`, or explicit `"pymarkdownlnt"`, `"markdownlint-cli2"`, `"none"`), `ignore_files`, `use_repo_config` (reads base `.markdownlint.json` or `.markdownlintrc`), and per-rule booleans under `rules` (`MD-H1` through `MD-LINK`).
 
 ## Pulling updates while you review (`--serve`)
 
