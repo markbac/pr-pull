@@ -71,13 +71,28 @@ function checklistPanel(m){
 }
 const mdc=s=>String(s==null?'':s).replace(/\|/g,'\\|').replace(/\r?\n/g,' ');
 const clip=(s,n)=>{s=String(s||'').replace(/\s+/g,' ').trim();return s.length>n?s.slice(0,n-1)+'...':s};
+function analyserSummaryText(){
+ const ab=D.about;if(!ab||!ab.analysers)return '';
+ const ran=ab.analysers.filter(a=>a.status==='ran');
+ const chosen=ran.length?ran:ab.analysers.filter(a=>a.available);
+ const parts=[];
+ if(ab.cstdcheck_ran||(D.live&&D.live.cstdcheck&&D.live.cstdcheck.ran))parts.push('cstdcheck (built-in)');
+ chosen.forEach(a=>parts.push(a.name+' '+(a.version||'unknown')));
+ return parts.join(', ');
+}
 function summaryMd(){
  const p=D.pr,P=prov(),ch=(D.stats&&D.stats.churn)||{},L=[];
  const rv=D.files.filter(f=>revState(f)==='yes').length;
+ const ab=D.about||{};
+ const toolLine=D.tool?'- Produced by pr_pull '+D.tool.version+' ('+D.tool.date+')'+(ab.python?', Python '+ab.python:''):'';
+ const anLine=analyserSummaryText();
  L.push('# Review summary: '+P.request+' '+p.id+' '+p.title,'');
  L.push('- Repository: '+p.repo,'- Author: '+p.author,'- Branches: '+p.source+' -> '+p.target,'- Status: '+p.status,
   '- '+cap(P.iters)+': '+D.iterations.length+' (reviewing up to '+P.iter+' '+latestId()+')','- Date of summary: '+new Date().toISOString().slice(0,10),
-  '- Files reviewed: '+rv+' of '+D.files.length,(D.tool?'- Produced by pr_pull '+D.tool.version+' ('+D.tool.date+')':''),'');
+  '- Files reviewed: '+rv+' of '+D.files.length);
+ if(toolLine)L.push(toolLine);
+ if(anLine)L.push('- Local analysers: '+anLine);
+ L.push('');
  L.push('## Checklist','');chk.items.forEach(it=>{const h=autoHint(it.id);L.push('- ['+(chk.done[it.id]?'x':' ')+'] '+it.t+(h?' ('+h+')':''))});L.push('');
  if((chk.notes||'').trim())L.push('## Notes','',chk.notes.trim(),'');
  const rk=riskyFiles();if(rk.length){L.push('## Risky areas','');rk.forEach(r=>L.push('- '+r.f.path+': '+r.why.join(', ')));L.push('')}

@@ -1,14 +1,51 @@
 """review.html: an offline viewer, assembled from the files in viewer/ into one page."""
 import json
+import platform
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import __date__, __version__
+from .insight import detect_analysers
 from .providers.base import provider_meta
 
 VIEWER_DIR = Path(__file__).with_name("viewer")
+DOCS_BASE = "https://github.com/markbac/pr-pull/blob/main/docs"
 
 
-def build_data(pr, iterations, files, history, views, repo_label, analysis=None, stats=None, provider="ado"):
+def _normalize_about(about, meta, repo_label, analysis):
+    base = {
+        "version": __version__,
+        "date": __date__,
+        "python": platform.python_version(),
+        "pulled_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        "provider": meta["label"],
+        "provider_id": meta["name"],
+        "repo": repo_label,
+        "configs": {
+            "analysis": "built-in defaults" if analysis else "not loaded",
+            "local": "built-in defaults",
+            "cstdcheck": "not enabled (opt-in with --cstdcheck or in viewer)",
+        },
+        "docs": {
+            "user_guide": f"{DOCS_BASE}/user-guide.md",
+            "architecture": f"{DOCS_BASE}/architecture.md",
+        },
+    }
+    if isinstance(about, dict):
+        merged = {**base, **about}
+        if isinstance(about.get("configs"), dict):
+            merged["configs"] = {**base["configs"], **about["configs"]}
+        if isinstance(about.get("docs"), dict):
+            merged["docs"] = {**base["docs"], **about["docs"]}
+    else:
+        merged = base
+    if "analysers" not in merged or merged["analysers"] is None:
+        merged["analysers"] = detect_analysers()
+    return merged
+
+
+def build_data(pr, iterations, files, history, views, repo_label, analysis=None, stats=None,
+               provider="ado", about=None):
     """Everything the viewer page shows, as a JSON-able dict."""
     kinds = {c["path"]: c["change"] for c in files}
     tids = {c["path"]: c.get("tracking_id") for c in files}
@@ -35,6 +72,7 @@ def build_data(pr, iterations, files, history, views, repo_label, analysis=None,
         "threads": views,
         "provider": meta,
         "tool": {"version": __version__, "date": __date__},
+        "about": _normalize_about(about, meta, repo_label, analysis),
     }
     if analysis:
         data["analysis"] = analysis
@@ -59,7 +97,9 @@ def render_page(data):
     return head + _read("style.css") + mid + payload + mid2 + js + tail
 
 
-def write_html(out, pr, iterations, files, history, views, repo_label, analysis=None, stats=None, provider="ado"):
+def write_html(out, pr, iterations, files, history, views, repo_label, analysis=None, stats=None,
+               provider="ado", about=None):
     """Self-contained offline review page: pick any two versions, diff, comments in place."""
-    data = build_data(pr, iterations, files, history, views, repo_label, analysis, stats, provider=provider)
+    data = build_data(pr, iterations, files, history, views, repo_label, analysis, stats,
+                      provider=provider, about=about)
     (out / "review.html").write_text(render_page(data), encoding="utf-8")

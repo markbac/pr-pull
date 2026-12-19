@@ -295,7 +295,7 @@ def local_findings(history, iterations):
     return out
 
 
-def cppcheck_findings(history, latest):
+def cppcheck_findings(history, latest, *, ran_tools=None):
     """Run cppcheck, if installed, on the latest version of the changed C files."""
     exe = shutil.which("cppcheck")
     if not exe:
@@ -321,7 +321,10 @@ def cppcheck_findings(history, latest):
         except (OSError, subprocess.TimeoutExpired) as e:
             print(f"  cppcheck failed: {e}", file=sys.stderr)
             return []
-        for f in parse_cppcheck_xml(r.stderr, "cppcheck run by pr_pull"):
+        if ran_tools is not None:
+            ran_tools.add("cppcheck")
+        src = _tool_src("cppcheck", "cppcheck", [exe], cwd=root)
+        for f in parse_cppcheck_xml(r.stderr, src):
             raw = Path(f["raw"])
             try:
                 path = "/" + raw.relative_to(root).as_posix()
@@ -400,6 +403,80 @@ def _run_tool(cmd, label, *, timeout=LOCAL_TOOL_TIMEOUT, cwd=None):
     stdout = (r.stdout or "")[:MAX_TOOL_OUTPUT_BYTES]
     stderr = (r.stderr or "")[:MAX_TOOL_OUTPUT_BYTES]
     return subprocess.CompletedProcess(r.args, r.returncode, stdout, stderr)
+
+
+ANALYSER_SPECS = (
+    ("ruff", ("ruff",), "MIT", "Python linter and formatter"),
+    ("mypy", ("mypy",), "MIT", "Python static type checker"),
+    ("pyright", ("pyright",), "MIT", "Python static type checker"),
+    ("ty", ("ty",), "MIT", "Python static type checker"),
+    ("pymarkdownlnt", ("pymarkdown", "pymarkdownlnt"), "MIT", "Markdown linter"),
+    ("markdownlint-cli2", ("markdownlint-cli2",), "MIT", "Markdown linter"),
+    ("cppcheck", ("cppcheck",), "GPL-3 (separate program)", "C/C++ static analyser"),
+    ("flawfinder", ("flawfinder",), "GPL-2 (separate program)", "C/C++ security scanner"),
+    ("lizard", ("lizard",), "MIT", "Cyclomatic complexity analyser"),
+)
+_VERSION_CACHE = {}
+_VERSION_RE = re.compile(r"\b(\d+\.\d+(?:\.\d+)?(?:[-+.\w]*)?)\b")
+
+
+def clear_version_cache():
+    """Clear the cached external analyser versions (for tests)."""
+    _VERSION_CACHE.clear()
+
+
+def _find_analyser_cmd(name):
+    for spec_name, aliases, _lic, _purpose in ANALYSER_SPECS:
+        if spec_name == name:
+            for alias in aliases:
+                cmd = _find_tool(alias)
+                if cmd:
+                    return cmd
+            return None
+    return _find_tool(name)
+
+
+def tool_version(name, cmd=None, *, cwd=None):
+    """Return the version string for external analyser `name` (cached once per run), or 'unknown'."""
+    if name in _VERSION_CACHE:
+        return _VERSION_CACHE[name]
+    run_cmd = cmd or _find_analyser_cmd(name)
+    if not run_cmd:
+        return "unknown"
+    r = _run_tool([*run_cmd, "--version"], f"{name} --version", timeout=10, cwd=cwd)
+    ver = "unknown"
+    if r is not None and r.returncode == 0:
+        first = next((ln.strip() for ln in (r.stdout + "\n" + r.stderr).splitlines() if ln.strip()), "")
+        if first:
+            m = _VERSION_RE.search(first)
+            ver = m.group(1) if m else first[:60]
+    _VERSION_CACHE[name] = ver
+    return ver
+
+
+def _tool_src(label, name, cmd=None, *, cwd=None):
+    ver = tool_version(name, cmd, cwd=cwd)
+    return f"{label} {ver} run by pr_pull" if ver and ver != "unknown" else f"{label} run by pr_pull"
+
+
+def detect_analysers(ran_tools=None):
+    """Detect optional external analysers, their versions and licences."""
+    ran = set(ran_tools or ())
+    out = []
+    for name, _aliases, licence, purpose in ANALYSER_SPECS:
+        cmd = _find_analyser_cmd(name)
+        available = cmd is not None
+        ver = tool_version(name, cmd) if available else None
+        status = "ran" if name in ran else ("installed" if available else "not installed")
+        out.append({
+            "name": name,
+            "available": available,
+            "version": ver,
+            "licence": licence,
+            "purpose": purpose,
+            "status": status,
+        })
+    return out
 
 
 def _line_status(history, path, latest, line):
@@ -533,7 +610,7 @@ def _write_base_cfg(root, filename, text):
     return cfg_file
 
 
-def ruff_findings(history, latest, ruff_cfg=None, *, repo_config=None):
+def ruff_findings(history, latest, ruff_cfg=None, *, repo_config=None, ran_tools=None):
     """Python lint & format suggestions from ruff (MIT, pip install ruff) if available."""
     cfg = ruff_cfg if ruff_cfg is not None else default_local_config()["python"]["ruff"]
     if not cfg.get("enabled", True):
@@ -551,6 +628,8 @@ def ruff_findings(history, latest, ruff_cfg=None, *, repo_config=None):
         staged = _stage(history, latest, PY_EXT, root, tool_label="ruff")
         if not staged:
             return []
+        if ran_tools is not None:
+            ran_tools.add("ruff")
         cfg_file = None
         cfg_args = []
         if repo_config and repo_config[0] and repo_config[1]:
@@ -567,6 +646,7 @@ def ruff_findings(history, latest, ruff_cfg=None, *, repo_config=None):
                 cfg_args += ["--line-length", str(cfg["line_length"])]
 
         # 1. ruff check (read-only JSON)
+        ruff_src = _tool_src("ruff", "ruff", cmd, cwd=root)
         r = _run_tool([*cmd, "check", "--output-format=json", "--no-fix", "--no-cache", *cfg_args, *staged],
                       "ruff check", cwd=root)
         _warn_tool_exit2(r, "ruff check")
@@ -594,7 +674,7 @@ def ruff_findings(history, latest, ruff_cfg=None, *, repo_config=None):
                     f = finding(
                         raw=path, path=path, line=line, col=loc.get("column"),
                         sev=sev, rule=code, msg=msg, category=category,
-                        src="ruff check run by pr_pull", tool="ruff", build="local",
+                        src=ruff_src, tool="ruff", build="local",
                         iter=latest, local=True, status=_line_status(history, path, latest, line),
                     )
                     if suggestion:
@@ -602,6 +682,7 @@ def ruff_findings(history, latest, ruff_cfg=None, *, repo_config=None):
                     found.append(f)
 
         # 2. ruff format --check --diff (read-only)
+        fmt_src = _tool_src("ruff format", "ruff", cmd, cwd=root)
         fmt_args = ["--config", str(cfg_file)] if cfg_file else (
             ["--line-length", str(cfg["line_length"])] if cfg.get("line_length") else []
         )
@@ -619,7 +700,7 @@ def ruff_findings(history, latest, ruff_cfg=None, *, repo_config=None):
                     rule="RUFF-FORMAT", category="style",
                     msg="File formatting differs from ruff format.",
                     suggestion="Run `ruff format` to match formatting conventions.",
-                    src="ruff format run by pr_pull", tool="ruff-format", build="local",
+                    src=fmt_src, tool="ruff-format", build="local",
                     iter=latest, local=True, status=_line_status(history, path, latest, line),
                 ))
     return found
@@ -636,7 +717,7 @@ def _select_type_checker(choice):
     return None, None
 
 
-def _parse_mypy_json(stdout, staged, root, history, latest):
+def _parse_mypy_json(stdout, staged, root, history, latest, src="mypy run by pr_pull"):
     found = []
     for raw_line in stdout.splitlines():
         raw_line = raw_line.strip()
@@ -656,13 +737,13 @@ def _parse_mypy_json(stdout, staged, root, history, latest):
             raw=path, path=path, line=line, col=item.get("column"),
             sev=sev, rule=item.get("code") or "mypy", category="typing",
             msg=(item.get("message") or "").strip(),
-            src="mypy run by pr_pull", tool="mypy", build="local",
+            src=src, tool="mypy", build="local",
             iter=latest, local=True, status=_line_status(history, path, latest, line),
         ))
     return found
 
 
-def _parse_pyright_json(stdout, staged, root, history, latest):
+def _parse_pyright_json(stdout, staged, root, history, latest, src="pyright run by pr_pull"):
     found = []
     try:
         doc = json.loads(stdout)
@@ -681,13 +762,13 @@ def _parse_pyright_json(stdout, staged, root, history, latest):
             raw=path, path=path, line=ln, col=(start.get("character", 0) + 1),
             sev=sev, rule=item.get("rule") or "pyright", category="typing",
             msg=(item.get("message") or "").strip(),
-            src="pyright run by pr_pull", tool="pyright", build="local",
+            src=src, tool="pyright", build="local",
             iter=latest, local=True, status=_line_status(history, path, latest, ln),
         ))
     return found
 
 
-def _parse_ty_concise(stdout, staged, root, history, latest):
+def _parse_ty_concise(stdout, staged, root, history, latest, src="ty run by pr_pull"):
     found = []
     rx = re.compile(r"^(?P<file>.+?):(?P<line>\d+)(?::(?P<col>\d+))?:\s*(?P<sev>error|warning|info|note)\[(?P<rule>[^\]]+)\]\s*(?P<msg>.+)$", re.I)
     for raw_line in stdout.splitlines():
@@ -703,13 +784,13 @@ def _parse_ty_concise(stdout, staged, root, history, latest):
             raw=path, path=path, line=ln, col=int(m.group("col")) if m.group("col") else None,
             sev=sev, rule=m.group("rule"), category="typing",
             msg=m.group("msg").strip(),
-            src="ty run by pr_pull", tool="ty", build="local",
+            src=src, tool="ty", build="local",
             iter=latest, local=True, status=_line_status(history, path, latest, ln),
         ))
     return found
 
 
-def type_checker_findings(history, latest, tc_cfg=None, *, mypy_config_text=None):
+def type_checker_findings(history, latest, tc_cfg=None, *, mypy_config_text=None, ran_tools=None):
     """Optional Python static type checking (mypy, pyright or ty) on changed files."""
     cfg = tc_cfg if tc_cfg is not None else default_local_config()["python"]["type_checker"]
     if not cfg.get("enabled", True) or cfg.get("tool") == "none":
@@ -727,6 +808,9 @@ def type_checker_findings(history, latest, tc_cfg=None, *, mypy_config_text=None
         staged = _stage(history, latest, PY_EXT, root, tool_label=name)
         if not staged:
             return []
+        if ran_tools is not None:
+            ran_tools.add(name)
+        src = _tool_src(name, name, cmd, cwd=root)
         if name == "mypy":
             args = [*cmd, "--output=json", "--ignore-missing-imports",
                     "--follow-imports=silent", "--no-error-summary",
@@ -739,13 +823,13 @@ def type_checker_findings(history, latest, tc_cfg=None, *, mypy_config_text=None
                 args += ["--config-file", str(empty_cfg)]
             r = _run_tool([*args, *staged], "mypy", cwd=root)
             _warn_tool_exit2(r, "mypy")
-            return _parse_mypy_json(r.stdout, staged, root, history, latest) if (r and r.returncode != 2) else []
+            return _parse_mypy_json(r.stdout, staged, root, history, latest, src=src) if (r and r.returncode != 2) else []
         if name == "pyright":
             r = _run_tool([*cmd, "--outputjson", *staged], "pyright", cwd=root)
-            return _parse_pyright_json(r.stdout, staged, root, history, latest) if r else []
+            return _parse_pyright_json(r.stdout, staged, root, history, latest, src=src) if r else []
         if name == "ty":
             r = _run_tool([*cmd, "check", "--output-format=concise", *staged], "ty", cwd=root)
-            return _parse_ty_concise(r.stdout, staged, root, history, latest) if r else []
+            return _parse_ty_concise(r.stdout, staged, root, history, latest, src=src) if r else []
     return []
 
 
@@ -1009,7 +1093,7 @@ def _select_md_external(choice):
     return None, None
 
 
-def markdown_external_findings(history, latest, md_cfg=None, *, repo_config=None):
+def markdown_external_findings(history, latest, md_cfg=None, *, repo_config=None, ran_tools=None):
     """Optional external Markdown linters (pymarkdownlnt or markdownlint-cli2)."""
     cfg = md_cfg if md_cfg is not None else default_local_config()["markdown"]
     if not cfg.get("enabled", True) or cfg.get("external") == "none":
@@ -1047,6 +1131,9 @@ def markdown_external_findings(history, latest, md_cfg=None, *, repo_config=None
         r = _run_tool(args, name, cwd=root)
         if r is None:
             return []
+        if ran_tools is not None:
+            ran_tools.add(name)
+        ext_src = _tool_src(name, name, cmd, cwd=root)
         rx = re.compile(r"^(?P<file>.+?):(?P<line>\d+)(?::(?P<col>\d+))?:?\s*(?P<rule>MD\d+(?:/[\w-]+)?):?\s*(?P<msg>.+)$")
         for raw_line in (r.stdout + "\n" + r.stderr).splitlines():
             m = rx.match(raw_line.strip())
@@ -1060,7 +1147,7 @@ def markdown_external_findings(history, latest, md_cfg=None, *, repo_config=None
                 raw=path, path=path, line=ln, col=int(m.group("col")) if m.group("col") else None,
                 sev="note", rule=m.group("rule"), category="docs",
                 msg=m.group("msg").strip(),
-                src=f"{name} run by pr_pull", tool="markdownlint", build="local",
+                src=ext_src, tool="markdownlint", build="local",
                 iter=latest, local=True, status=_line_status(history, path, latest, ln),
             ))
     return found
@@ -1086,7 +1173,7 @@ def _repo_path(reported, staged, root):
 FLAW_SEV = {5: "error", 4: "error", 3: "warning"}
 
 
-def flawfinder_findings(history, latest):
+def flawfinder_findings(history, latest, *, ran_tools=None):
     """Risky C calls, from flawfinder (GPL, pip install flawfinder) if it is available."""
     cmd = _find_tool("flawfinder")
     if not cmd:
@@ -1104,8 +1191,11 @@ def flawfinder_findings(history, latest):
         except (OSError, subprocess.TimeoutExpired) as e:
             print(f"  flawfinder failed: {e}", file=sys.stderr)
             return []
+        if ran_tools is not None:
+            ran_tools.add("flawfinder")
         import csv
         import io
+        flaw_src = _tool_src("flawfinder", "flawfinder", cmd, cwd=root)
         for row in csv.DictReader(io.StringIO(r.stdout)):
             path = _repo_path(row.get("File", ""), staged, root)
             try:
@@ -1119,12 +1209,12 @@ def flawfinder_findings(history, latest):
             found.append(finding(raw=path, path=path, line=line, sev=FLAW_SEV.get(level, "note"),
                                  rule=(row.get("RuleId") or "") + (" " + row["CWEs"].split(",")[0] if row.get("CWEs") else ""),
                                  msg=(row.get("Warning") or row.get("Name", "")).strip() + (" " + hint if hint else ""),
-                                 src="flawfinder run by pr_pull", tool="flawfinder", build="local",
+                                 src=flaw_src, tool="flawfinder", build="local",
                                  iter=latest, local=True, status="new" if line in added else "unchanged"))
     return found
 
 
-def lizard_findings(history, latest, ccn=15, nloc=150, params=8):
+def lizard_findings(history, latest, ccn=15, nloc=150, params=8, *, ran_tools=None):
     """Functions that are too complex, long or wide, from lizard (MIT, pip install lizard)."""
     cmd = _find_tool("lizard")
     if not cmd:
@@ -1141,8 +1231,11 @@ def lizard_findings(history, latest, ccn=15, nloc=150, params=8):
         except (OSError, subprocess.TimeoutExpired) as e:
             print(f"  lizard failed: {e}", file=sys.stderr)
             return []
+        if ran_tools is not None:
+            ran_tools.add("lizard")
         import csv
         import io
+        liz_src = _tool_src("lizard", "lizard", cmd, cwd=root)
         for row in csv.reader(io.StringIO(r.stdout)):
             if len(row) < 11:
                 continue
@@ -1166,7 +1259,7 @@ def lizard_findings(history, latest, ccn=15, nloc=150, params=8):
             new = any(start <= x <= end for x in added)
             for rule, sev, why in problems:
                 found.append(finding(raw=path, path=path, line=start, sev=sev, rule=rule, msg=f"{row[7]}(): {why}",
-                                     src="lizard run by pr_pull", tool="lizard", build="local",
+                                     src=liz_src, tool="lizard", build="local",
                                      iter=latest, local=True, status="new" if new else "unchanged"))
     return found
 
@@ -1183,7 +1276,7 @@ def stats(provider, pr, history, iterations):
 
 
 def own_findings(history, iterations, *, local_cfg=None, provider=None,
-                 base_commit="", head_commit="", out=None):
+                 base_commit="", head_commit="", out=None, ran_tools=None):
     latest = iterations[-1]["id"]
     cfg = local_cfg if local_cfg is not None else default_local_config()
     py_cfg = cfg.get("python") or {}
@@ -1216,14 +1309,14 @@ def own_findings(history, iterations, *, local_cfg=None, provider=None,
         ("local checks", lambda: local_findings(history, iterations)),
         ("markdown checks", lambda: markdown_builtin_findings(
             history, latest, md_cfg, out=out, provider=provider, head_commit=head_commit)),
-        ("ruff", lambda: ruff_findings(history, latest, ruff_cfg, repo_config=ruff_repo_cfg)),
+        ("ruff", lambda: ruff_findings(history, latest, ruff_cfg, repo_config=ruff_repo_cfg, ran_tools=ran_tools)),
         ("type checker", lambda: type_checker_findings(
-            history, latest, tc_cfg, mypy_config_text=mypy_repo_cfg)),
+            history, latest, tc_cfg, mypy_config_text=mypy_repo_cfg, ran_tools=ran_tools)),
         ("markdownlint", lambda: markdown_external_findings(
-            history, latest, md_cfg, repo_config=md_repo_cfg)),
-        ("cppcheck", lambda: cppcheck_findings(history, latest)),
-        ("flawfinder", lambda: flawfinder_findings(history, latest)),
-        ("lizard", lambda: lizard_findings(history, latest)),
+            history, latest, md_cfg, repo_config=md_repo_cfg, ran_tools=ran_tools)),
+        ("cppcheck", lambda: cppcheck_findings(history, latest, ran_tools=ran_tools)),
+        ("flawfinder", lambda: flawfinder_findings(history, latest, ran_tools=ran_tools)),
+        ("lizard", lambda: lizard_findings(history, latest, ran_tools=ran_tools)),
     ):
         out_findings.extend(_safe_run(label, fn))
     return out_findings

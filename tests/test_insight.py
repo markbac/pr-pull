@@ -298,6 +298,8 @@ class PythonQualityChecks(unittest.TestCase):
         history = {"/src/typed.py": [(1, b"x: int = 'bad'\n")]}
 
         def fake_run(cmd, label, **kw):
+            if "--version" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, "mypy 1.12.0\n", "")
             self.assertIn("--ignore-missing-imports", cmd)
             self.assertIn("--follow-imports=silent", cmd)
             staged_file = cmd[-1]

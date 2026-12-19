@@ -76,7 +76,7 @@ Writes `pr-42/review.html` and `pr-42/summary.md`. You can open `review.html` co
 
 The **Overview** page summarises the entire review before you dive into code:
 
-- **Header:** PR/MR title, branch direction, status, active analysis filter dropdown, **Drafts** counter, and (in `--serve` mode) **Watch server**, **Pull updates**, `?` keyboard help, and **Quit server**.
+- **Header:** PR/MR title, branch direction, status, active analysis filter dropdown, **Drafts** counter, and (in `--serve` mode) **Watch server**, **Pull updates**, **About**, `?` in-app help, and **Quit server**.
 - **At a glance:** Changed file count, whitespace-ignored line churn, PR/MR size rating, commit/version/iteration count, open vs. total comment threads, new static analysis findings, suggested comments, and review progress.
 - **What changed & Review activity:** Breakdown by file extension, test-file check, thread counts, age while open, and comment counts by person.
 - **Where to look first:** Automatic priority ranking combining new findings, high-severity issues, open threads, reworked lines, change size, function complexity, and target-branch commit churn.
@@ -141,6 +141,11 @@ Press `/` (or click **Search** in the sidebar) to search across the PR/MR's file
 - Click any result to jump straight to that file and line (or thread/draft).
 
 ![Search view showing highlighted matches across files in the PR](images/search-view.png)
+
+### About view and in-app help
+
+- **About** (header button next to `?`): Shows the `pr_pull` version and date, Python runtime version, provider and repository, UTC snapshot pull time, active config sources (pipeline analysis, local checks, `cstdcheck`), every built-in and optional external analyser with its status (`ran`, `installed`, or `not installed`), detected version, and licence (noting that GPL tools run as separate programs only), plus links to this guide and the architecture doc.
+- **In-app help (`?`):** Click `?` (or press `?`) to open a quick-reference panel covering keyboard shortcuts, every viewer page, diff and analysis filters, severity badges (`High`, `Medium`, `Low`) and finding statuses (`new`, `changed`, `unchanged`), drafting/posting flow, and Watch server. Press `Esc` or click `×` to close it.
 
 ### Drafting and posting comments
 
@@ -369,8 +374,8 @@ pr-42/
 | `n` / `p` | Next / previous change in the current diff |
 | `r` | Toggle current file as reviewed |
 | `/` | Open Search and focus the search input |
-| `?` | Show or hide the keyboard shortcuts panel |
-| `Esc` | Close the keyboard shortcuts panel |
+| `?` | Show or hide the in-app help panel (shortcuts, pages, filters, statuses) |
+| `Esc` | Close the in-app help panel |
 
 ### Common CLI options
 
@@ -387,7 +392,7 @@ pr-42/
 | `--list-repos` | Show all saved repositories |
 | `--set-pat` / `--set-write-pat` | Prompt for and save a token (or separate ADO write token) |
 | `--no-analysis` | Skip CI static analysis collection |
-| `--analysis-info` | Show active `.pr_pull.json` config and matching CI runs/artifacts, then exit |
+| `--analysis-info` | Show active `.pr_pull.json` config, matching CI runs/artifacts, and local analysers, then exit |
 | `--analysis-config FILE` | Use an explicit `.pr_pull.json` config file |
 | `--analysis-step REGEX` | Filter CI steps/jobs by regex (overrides config file) |
 | `--analysis-artifact REGEX` | Filter CI artifacts by regex (overrides config file) |
@@ -397,6 +402,8 @@ pr-42/
 | `-o DIR` / `--keep-history` | Custom output directory / timestamped snapshot subdirectory |
 | `--api-version VER` | Azure DevOps REST API version (default `5.0`) |
 | `--update` / `--no-update-check` | Fast-forward `git pull` update / skip startup version check |
+| `--version` / `--tools` | Show `pr_pull` version (`--version --verbose` or `--tools` also lists Python and detected analysers) |
+| `--help` | Show grouped options, usage examples, environment variables, config files, and doc links |
 | `--install-tools` | Install optional `lizard`, `flawfinder` and `ruff` analysers (`pip install --user`) |
 
 ## 10. Troubleshooting

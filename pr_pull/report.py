@@ -1,5 +1,24 @@
 """Comment threads and the summary.md report."""
+import platform
+
+from . import __date__, __version__
 from .providers.base import provider_meta
+
+
+def _analyser_summary(about):
+    """Short comma-separated list of ran (or available) local analysers with versions."""
+    if not isinstance(about, dict):
+        return ""
+    items = about.get("analysers") or []
+    ran = [a for a in items if a.get("status") == "ran"]
+    chosen = ran or [a for a in items if a.get("available")]
+    parts = []
+    if about.get("cstdcheck_ran"):
+        parts.append("cstdcheck (built-in)")
+    for a in chosen:
+        ver = a.get("version") or "unknown"
+        parts.append(f"{a['name']} {ver}")
+    return ", ".join(parts)
 
 
 def thread_views(threads):
@@ -24,10 +43,14 @@ def thread_views(threads):
     return views
 
 
-def render(pr, files, views, iterations, analysis=None, provider="ado"):
+def render(pr, files, views, iterations, analysis=None, provider="ado", about=None):
     meta = provider_meta(provider)
     it_word = meta["iter"]
     iters_cap = meta["iters"].capitalize()
+    ab = about if isinstance(about, dict) else {}
+    tool_ver = ab.get("version") or __version__
+    tool_date = ab.get("date") or __date__
+    py_ver = ab.get("python") or platform.python_version()
     out = [f"# {meta['request_full']} {pr['id']}: {pr['title']}", ""]
     out += [
         f"- **Status:** {pr['status']}",
@@ -36,6 +59,14 @@ def render(pr, files, views, iterations, analysis=None, provider="ado"):
         f"- **Source:** {pr['source']}",
         f"- **Target:** {pr['target']}",
         f"- **Merge status:** {pr.get('merge_status', 'unknown')}",
+        f"- **Produced by:** pr_pull {tool_ver} ({tool_date}), Python {py_ver}",
+    ]
+    if ab.get("pulled_at"):
+        out.append(f"- **Pulled:** {ab['pulled_at']}")
+    an_line = _analyser_summary(ab)
+    if an_line:
+        out.append(f"- **Local analysers:** {an_line}")
+    out += [
         "",
         f"## {meta['reviewers_label']}",
         "",
