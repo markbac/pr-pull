@@ -115,7 +115,7 @@ function init(){
    chip('wd',' Word highlights','Mark the words that changed inside a changed line'),
    chip('full',' Whole file','Show every line, not just changes and context')),
   el('span',{class:'sp'}),
-  D.analysis?null:el('span',{id:'no-analysis',class:'mut',title:P.build_hint},'No static analysis'));
+  ...(D.analysis?[]:[el('span',{id:'no-analysis',class:'mut',title:P.build_hint},'No static analysis')]));
  $('#hacts').append(...[D.live?el('label',{class:'chip',title:'Every minute, check the server for new pushes, comments and '+P.changes_label+' and offer to pull them'},el('input',{type:'checkbox',id:'watch'}),' Watch server'):null,
   D.live?el('button',{onclick:refreshNow,title:'Pull any new pushes, comments, '+P.changes_label+' and builds from the server now'},'Pull updates'):null,
   el('button',{onclick:()=>$('#help').classList.toggle('on'),title:'Keyboard shortcuts'},'?'),D.live?el('button',{class:'danger',onclick:quit},'Quit server'):null].filter(Boolean));

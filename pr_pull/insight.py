@@ -1,7 +1,9 @@
-"""Checks run by this tool itself, plus churn, git history and complexity figures.
+"""Local checks run by pr_pull itself, plus churn, git history and complexity figures.
 
-Everything here is original code using only the standard library. cppcheck, flawfinder (GPL) and lizard (MIT) are only
-ever run as a separate program if it is installed, never bundled."""
+Everything here is original code using only the Python standard library. Built-in checks cover
+C/C++, Python and Markdown; optional external tools (ruff, mypy, pyright, ty, pymarkdownlnt,
+markdownlint-cli2, cppcheck, flawfinder and lizard) are only ever run as separate programs when
+installed, never bundled."""
 import ast
 import difflib
 import fnmatch

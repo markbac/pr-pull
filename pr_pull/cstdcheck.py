@@ -588,7 +588,8 @@ def format_default_config() -> str:
 #
 # Every rule below can be tuned:
 #   enabled   false switches the rule off. 'rule-id: false' also works.
-#   severity  'error' fails the run, 'warning' only fails with --strict.
+#   severity  'error' shows as High in the viewer, 'warning' shows as Medium.
+#             Findings are review aids only and never fail a pull.
 # Other keys are options for that rule and are explained beside each one.
 # You only need to list what differs from the defaults shown here.
 #

@@ -5,9 +5,9 @@
 ## Design principles
 
 1. **Provider-agnostic core:** Everything outside `pr_pull/providers/` (pulling, diffing, version snapshots, static analysis aggregation, complexity/churn insights, Markdown reporting, HTML viewer generation, and the local `--serve` web server) operates exclusively on a normalized common model defined in `pr_pull/providers/base.py`. An automated boundary test (`tests/test_providers.py`) fails if Azure DevOps-specific URL paths or payload fields leak outside `pr_pull/providers/ado.py`.
-2. **Zero-install portability:** Only standard-library Python modules (`urllib.request`, `http.server`, `difflib`, `zipfile`, `xml.etree.ElementTree`, `json`, `pathlib`, etc.) are required. Optional local analysers (`lizard`, `flawfinder`, `cppcheck`) are invoked when present and skipped cleanly when absent.
+2. **Zero-install portability:** Only standard-library Python modules (`urllib.request`, `http.server`, `difflib`, `zipfile`, `xml.etree.ElementTree`, `json`, `pathlib`, etc.) are required. Built-in checks (`cstdcheck`, Markdown validation, C/Python line checks) need no installs; optional local analysers (`ruff`, `mypy`, `pyright`, `ty`, `pymarkdownlnt`, `markdownlint-cli2`, `lizard`, `flawfinder`, `cppcheck`) are invoked when present and skipped cleanly when absent.
 3. **Single-file self-contained viewer:** The interactive web UI is authored as modular HTML, CSS, and numbered vanilla JavaScript files in `pr_pull/viewer/` and assembled at render time into one self-contained `review.html` (or served from memory under `--serve`).
-4. **Local-first security:** Tokens never leave the user's machine except to the configured hosting server; redirected artifact downloads strip auth headers on cross-host redirects; the local server binds strictly to `127.0.0.1` with per-session token, `Host`, and `Origin` checks; repository `.pr_pull.json` config is always read from the target/base commit, never from the PR head.
+4. **Local-first security:** Tokens never leave the user's machine except to the configured hosting server; redirected artifact downloads strip auth headers on cross-host redirects; the local server binds strictly to `127.0.0.1` with per-session token, `Host`, and `Origin` checks; repository config files (`.pr_pull.json`, `.cstdcheck.yml`, `pyproject.toml`, `ruff.toml`/`.ruff.toml`, `.markdownlint*`) are always read from the target/base commit, never from the PR head, and `[tool.mypy]` tables containing `plugins` are refused.
 
 ## High-level architecture
 
@@ -65,7 +65,7 @@ flowchart TB
 
 | Path | Responsibility |
 | --- | --- |
-| `pr_pull.py`, `pr_pull.ps1` | Thin launchers (`pr_pull.ps1` also optionally installs `lizard`/`flawfinder` on first run unless `PR_PULL_NO_INSTALL=1`). |
+| `pr_pull.py`, `pr_pull.ps1` | Thin launchers (`pr_pull.ps1` also optionally installs `lizard`, `flawfinder` and `ruff` on first run unless `PR_PULL_NO_INSTALL=1`). |
 | `pr_pull/__init__.py`, `__main__.py` | Package version/date and `python -m pr_pull` entry point. |
 | `pr_pull/cli.py` | Argument parsing, repo/token subcommands, pull orchestration, `--html`, `--serve`, `--post`, `--analysis-info`, `--update`. |
 | `pr_pull/config.py` | Manages `%APPDATA%\pr_pull\` (Windows) or `~/.config/pr_pull/` (`repos.json`, `tokens.json`, `.pr_pull.json`) and one-time migration from legacy `ado_pr_pull/`. |
@@ -89,7 +89,7 @@ flowchart TB
 | --- | --- |
 | `pr_pull/pull.py` | Orchestrates a PR/MR pull: fetches metadata, iterations, changes, and threads; saves latest files; triggers version snapshots, local insights, static analysis, and report writing. |
 | `pr_pull/versions.py` | Saves `versions/base/`, `versions/iter-N/`, and unified diffs in `diffs/`, with `safe_dest()` path-traversal protection. |
-| `pr_pull/analysis_config.py` | Schema validation and 4-tier discovery for `.pr_pull.json` across `ado`, `gitlab`, and `github` sections. |
+| `pr_pull/analysis_config.py` | Schema validation and 4-tier discovery for `.pr_pull.json` across `ado`, `gitlab`, `github`, optional `cstdcheck` validation, and optional `local` schema (`discover_local_config`). |
 | `pr_pull/analysis.py` | Collects CI builds/pipelines/workflows, parses findings (SARIF, cppcheck XML, GCC/IAR text, C-STAT diff report, GitLab Code Quality), maps file paths back to PR files, deduplicates, and prints `--analysis-info`. |
 | `pr_pull/cstdcheck.py` | Built-in, stdlib-only C coding standards checker (46 configurable rules), stdlib YAML subset parser for `.cstdcheck.yml`, `.pr_pull.json` `cstdcheck` support, and matching `.h` header fetcher for `non-static-function`. |
 | `pr_pull/insight.py` | Computes whitespace- and reflow-aware churn, approximate cyclomatic complexity, target-branch git history, built-in local C/Python/Markdown checks, and optional `ruff`/`mypy`/`pyright`/`ty`/`pymarkdownlnt`/`markdownlint-cli2`/`cppcheck`/`flawfinder`/`lizard` findings with CI deduplication. |
@@ -150,15 +150,17 @@ sequenceDiagram
     participant Pull as pull.py
     participant Prov as Provider (ADO/GL/GH)
     participant Analysis as analysis.py
-    participant Insight as insight.py
+    participant Insight as insight.py / cstdcheck.py
     participant Viewer as viewer.py / server.py
 
-    CLI->>Pull: pull(provider, pr_id, out, versions, analysis_opts)
+    CLI->>Pull: pull(provider, pr_id, out, versions, analysis_opts, cstdcheck_opts)
     Pull->>Prov: get_pr, list_iterations, list_changes, list_threads
     Pull->>Prov: read_file (latest files -> files/)
-    opt versions / --html / --serve
+    opt versions / --html / --serve / --cstdcheck
         Pull->>Prov: list_changes & read_file per iteration (versions/, diffs/)
-        Pull->>Insight: own_findings + stats (churn, complexity, file_history)
+        Pull->>Prov: discover_local_config (base /.pr_pull.json)
+        Pull->>Insight: own_findings (base tool configs, ruff/mypy/pyright/ty, markdown, C checks) + stats
+        Pull->>Insight: run_cstdcheck (base /.cstdcheck.yml or .pr_pull.json + matching .h fetch)
     end
     opt static analysis enabled
         Pull->>Analysis: collect(provider, pr, iterations, entries, opts)
@@ -202,7 +204,7 @@ CLI flags `--analysis-step` and `--analysis-artifact` override the corresponding
 | **Credential isolation** | Tokens from environment variables or `gh`/`glab` CLIs are never written to disk. Cross-host HTTP redirects (e.g. GitHub/GitLab artifact storage presigned URLs) use a custom `urllib.request.HTTPRedirectHandler` that strips `Authorization` and `PRIVATE-TOKEN` headers whenever the host changes. |
 | **Untrusted repository/CI files** | `safe_dest()` rejects `..`, absolute paths, and escape attempts when writing PR files or extracting artifact zips. XML parsers reject DTD/entity declarations (`<!DOCTYPE` / `<!ENTITY`). Viewer JSON escapes `<`, `>`, `&` to prevent `</script>` breakout. |
 | **Accidental posting** | Drafts are staged locally first. Posting via `--serve` or `--post` always displays a human-readable summary and requires explicit user confirmation. On GitHub, inline drafts record their commit SHA and refuse to post if a force-push removed that commit or if the file is not in the PR. |
-| **Config tampering** | `/.pr_pull.json` and `/.cstdcheck.yml` are always fetched from the base/target commit so a PR cannot silently disable or weaken its own static analysis or coding-standard rules. |
+| **Config tampering** | `/.pr_pull.json`, `/.cstdcheck.yml`/`.yaml`, `pyproject.toml` (`[tool.ruff]` and `[tool.mypy]`), `ruff.toml`/`.ruff.toml`, and `.markdownlint.json`/`.markdownlintrc` are always fetched from the base/target commit so a PR cannot silently disable or weaken its own checks. `[tool.mypy]` tables that specify `plugins` are refused because mypy plugins execute arbitrary Python code. |
 
 ## Testing architecture
 
@@ -220,6 +222,8 @@ python -m unittest discover -s tests -t .
 | `tests/test_github.py` | End-to-end GitHub URL parsing, pull, reviews, GraphQL thread resolve/unresolve, Check Run annotations, Actions artifacts, force-push safety, rate limits, build cap, `--html`, `--serve` watch/push/post, and `--post`. |
 | `tests/test_providers.py` | Common-model generic provider flow and static boundary check ensuring no ADO fields or URLs leak outside `ado.py`. |
 | `tests/test_viewer.py` | Viewer assembly, `</script>` escaping, `node --check` syntax validation, Node-executed JS tests for ADO/GitLab/GitHub wording/statuses/URLs/summaries, and WCAG AA contrast validation for light and dark themes. |
-| `tests/test_analysis_config.py`, `test_parsing.py`, `test_insight.py`, `test_reflow_update.py` | `.pr_pull.json` schema/precedence, SARIF/cppcheck/GCC/IAR/C-STAT/Code Quality parsers, reflow detection, churn, complexity, local checks, and suggestion rules. |
+| `tests/support.py` | Shared test helpers (isolated settings directories and temporary environment management). |
+| `tests/test_cstdcheck.py` | Unit and end-to-end tests for stdlib YAML parsing, all 46 `cstdcheck` rules, inline waivers, 512 KB cap, matching `.h` fetching, opt-in/opt-out discovery, base-commit security, CLI `--cstdcheck` flags, and `--serve` `/api/cstdcheck`. |
+| `tests/test_analysis_config.py`, `test_parsing.py`, `test_insight.py`, `test_reflow_update.py` | `.pr_pull.json` provider/`local`/`cstdcheck` schema and precedence; SARIF/cppcheck/GCC/MSVC/IAR/C-STAT/Code Quality parsers; reflow detection, churn, complexity, suggestion rules; Python `ruff` (including a real-`ruff` test when installed), `mypy`, `pyright`, `ty`, and built-in/external Markdown validation tests. |
 | `tests/test_auth.py`, `test_config.py`, `test_post.py` | Token lookup precedence, settings migration, and draft validation. |
 | `tests/test_no_secrets.py` | Repository-wide guard failing if PAT-shaped strings, disallowed hostnames, saved settings files, or unauthorized `tokens.json` writers appear in the tree. |

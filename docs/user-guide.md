@@ -5,7 +5,8 @@
 ## 1. Requirements and setup
 
 - **Python 3.9 or newer** (standard library only, no `pip install` required).
-- Optional local analysers: `lizard`, `flawfinder`, and `cppcheck` (detected automatically if installed).
+- Built-in stdlib checks (C/Python line checks, Markdown validation, and `cstdcheck`) need no installs.
+- Optional local analysers: `ruff`, `mypy`, `pyright`, `ty`, `pymarkdownlnt`, `markdownlint-cli2`, `lizard`, `flawfinder`, and `cppcheck` (detected automatically when installed on `PATH`).
 
 ### Clone the repository
 
@@ -14,7 +15,7 @@ git clone https://github.com/markbac/pr-pull.git
 cd pr-pull
 ```
 
-> On Windows you can run `.\pr_pull.ps1 ...` (which also offers to install `lizard` and `flawfinder` for your user on first run; set `PR_PULL_NO_INSTALL=1` to skip). On any platform you can run `python pr_pull.py ...` directly.
+> On Windows you can run `.\pr_pull.ps1 ...` (which also offers to install `lizard`, `flawfinder`, and `ruff` for your user on first run; set `PR_PULL_NO_INSTALL=1` to skip). On any platform you can run `python pr_pull.py ...` directly.
 
 ### Save your repositories (optional)
 
@@ -109,13 +110,15 @@ The viewer automatically follows your operating system's light or dark preferenc
 
 ### Static analysis findings
 
-The **Analysis** tab combines CI pipeline results (build logs, SARIF, cppcheck XML, GCC/IAR text, C-STAT diff reports, GitLab Code Quality, GitHub Check Run annotations) with local checks (`pr_pull` built-in rules plus optional `cppcheck`, `flawfinder`, and `lizard`):
+The **Analysis** tab combines CI pipeline results (build logs, SARIF, cppcheck XML, GCC/MSVC/IAR text, C-STAT diff reports, GitLab Code Quality, GitHub Check Run annotations) with local checks (`pr_pull` built-in C/Python/Markdown rules, built-in `cstdcheck`, and optional `ruff`, `mypy`/`pyright`/`ty`, `pymarkdownlnt`/`markdownlint-cli2`, `cppcheck`, `flawfinder`, and `lizard`):
 
 - Filter by **Commit / Version / Iteration**, free-text search (file, rule ID, or message), **Only lines changed by this PR/MR**, and **Only files in this PR/MR**.
 - Adjust global **Placement** (`on changed lines`, `on all lines`, `nowhere`), **Severity**, **Category**, and **Status** (`New in this PR/MR`, `New and changed`, `All findings`) from the **Analysis** menu in the header.
-- Click **Go to code** to jump straight to the highlighted line in the diff, or **Comment** to pre-fill a draft comment citing the rule and message.
+- In `--serve` mode, when `.c` or `.h` files are present, click **C standards** in the header or **Run C standards check** on the Analysis tab to trigger `cstdcheck` on demand.
+- Findings that include a recommended fix display a **Suggestion:** line directly inside the card.
+- Click **Go to code** to jump straight to the highlighted line in the diff, or **Comment** to pre-fill a draft comment citing the rule, message, and any **Suggestion:** wording.
 
-![Static analysis view showing severity badges, filters, build links, and Go to code / Comment buttons](images/analysis-view.png)
+![Static analysis view showing severity badges, Run C standards check button, filters, suggestion line, and Go to code / Comment buttons](images/analysis-view.png)
 
 ### Rule-based suggested comments
 
@@ -212,23 +215,113 @@ Example `.pr_pull.json`:
     "artifacts": [
       {"name": "analysis-.*", "parser": "sarif"}
     ]
+  },
+  "local": {
+    "python": {
+      "ruff": {
+        "enabled": true,
+        "select": ["E", "W", "F", "I", "UP", "B", "S", "SIM"],
+        "ignore": ["S101"],
+        "line_length": 88,
+        "use_repo_config": true
+      },
+      "type_checker": {
+        "enabled": true,
+        "tool": "auto"
+      }
+    },
+    "markdown": {
+      "enabled": true,
+      "builtin": true,
+      "external": "auto",
+      "ignore_files": ["CHANGELOG.md", "**/generated/**"],
+      "use_repo_config": true,
+      "rules": {
+        "MD-H1": true,
+        "MD-HLEVEL": true,
+        "MD-FENCE": true,
+        "MD-UNCLOSED": true,
+        "MD-WS": true,
+        "MD-FRONTMATTER": true,
+        "MD-LINK": true
+      }
+    }
   }
 }
 ```
 
+- Top-level keys are `ado`, `gitlab`, `github`, plus optional `cstdcheck` and `local` sections.
 - Set `"pipelines"` / `"workflows"` or `"steps"` / `"jobs"` to `null` for all, a list of regex patterns to filter, or `[]` to disable.
 - Supported `parser` values: `"auto"`, `"sarif"`, `"cppcheck"`, `"text"`, `"cstat"`, `"codequality"`.
 - **GitLab note:** Job logs read at most the last 4 MB (via HTTP `Range`) and only failed/warning jobs are downloaded by default unless `"jobs"` or `--analysis-step` is set. GitLab's `artifacts:reports:codequality` files are not exposed on the archive API unless also listed in `artifacts:paths` in `.gitlab-ci.yml`.
 
-### Built-in C coding standards checker (`cstdcheck`)
+### `"local"` section reference
 
-`pr_pull` includes a zero-dependency C coding standards checker for `.c` and `.h` files with 46 configurable rules (file headers, Doxygen tags, include guards, layout, braces, naming, switch cases, pointer checks, and inline `/* cstd-allow: rule-id -- justification */` waivers):
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `python.ruff.enabled` | `true` | Enable or disable `ruff check` and `ruff format --check --diff`. |
+| `python.ruff.select` | `["E","W","F","I","UP","B","S","SIM"]` | Ruff rule groups used when no base-commit ruff config is active. |
+| `python.ruff.ignore` | `["S101"]` | Ruff rules ignored by default (`S101` avoids flooding test `assert` statements as High). |
+| `python.ruff.line_length` | `88` | Maximum line length passed to `ruff` when no base-commit ruff config is active. |
+| `python.ruff.use_repo_config` | `true` | When `true`, base-commit `ruff.toml`, `.ruff.toml`, or `[tool.ruff]` from `pyproject.toml` is passed via `--config` and replaces `select`, `ignore`, and `line_length`. |
+| `python.type_checker.enabled` | `true` | Enable or disable optional Python static type checking. |
+| `python.type_checker.tool` | `"auto"` | `"auto"` (`mypy` -> `pyright` -> `ty`), `"mypy"`, `"pyright"`, `"ty"`, or `"none"`. |
+| `markdown.enabled` | `true` | Master switch for all local Markdown checks. |
+| `markdown.builtin` | `true` | Enable or disable the 7 built-in stdlib Markdown rules. |
+| `markdown.external` | `"auto"` | `"auto"` (`pymarkdownlnt` -> `markdownlint-cli2`), `"pymarkdownlnt"`, `"markdownlint-cli2"`, or `"none"`. |
+| `markdown.ignore_files` | `["CHANGELOG.md", "**/generated/**"]` | Glob patterns of Markdown files to skip. |
+| `markdown.use_repo_config` | `true` | Read base-commit `.markdownlint.json` or `.markdownlintrc` (JSON only) for external Markdown linters. |
+| `markdown.rules` | all `true` | Per-rule toggles for `MD-H1`, `MD-HLEVEL`, `MD-FENCE`, `MD-UNCLOSED`, `MD-WS`, `MD-FRONTMATTER`, and `MD-LINK`. |
 
-- **Automatic (opt-in):** Runs automatically when `/.cstdcheck.yml` (or a `"cstdcheck"` section in `/.pr_pull.json`) is present on the repository's base/target commit, or in your user settings folder. Both YAML and JSON are parsed with the standard library only.
-- **Trigger from the UI (`--serve`):** Whenever a PR/MR touches `.c` or `.h` files, click **C standards** in the header (or **Run C standards check** on the **Analysis** tab) to run or re-run it on demand.
-- **Trigger from the CLI:** Pass `--cstdcheck` or `--cstdcheck-config FILE`, or generate a commented starter file with `python pr_pull.py --print-cstdcheck-config > .cstdcheck.yml`.
-- **Header-aware checks:** For the `non-static-function` rule, `pr_pull` automatically fetches matching sibling `.h` files and locally `#include`d headers from the PR commit so functions declared in untouched headers are not falsely flagged.
-- Findings on lines changed by the PR are tagged `new`; pre-existing violations on untouched lines are tagged `unchanged`.
+### Reviewing Python
+
+When a PR/MR touches `.py` or `.pyi` files, `pr_pull` combines built-in stdlib checks with optional installed tools:
+
+1. **Built-in checks (no installs required):**
+   - `LOCAL-PY-SYNTAX` (**High**): syntax error detected via `ast.parse` on a changed Python file.
+   - `LOCAL-PY-BARE-EXCEPT` (**Medium**): bare `except:` on an added line.
+   - Cross-language line checks on added lines (**Low**): `LOCAL-TAB`, `LOCAL-TRAILING-WS`, `LOCAL-LONG-LINE` (> 120 columns), and `LOCAL-TODO`.
+2. **Built-in Python complexity:** Even without `lizard`, `pr_pull` parses Python functions with `ast` (`_py_functions`) to populate the file complexity pills, the **Where to look first** ranking, and the **Complex function** suggestion card (comparing against the original version).
+3. **Severity and category mapping:**
+   - `ruff`: `S*` -> **High** (`security`); `F*` and `B*` -> **Medium** (`bug`); `ANN*` -> **Low** (`typing`); `D*` -> **Low** (`docs`); everything else (`E`, `W`, `I`, `UP`, `SIM`, `C90`) -> **Low** (`style`). `S101` (`assert`) is ignored by default.
+   - `ruff-format`: one **Low** (`style`) finding per reformatted diff hunk.
+   - Type checkers (`mypy`, `pyright`, `ty`): errors show as **Medium** (`typing`), notes/warnings as **Low** (`typing`).
+   - `lizard` (when installed): cyclomatic complexity >= 15 (**Medium**) or >= 30 (**High**), >= 150 lines of code (**Medium**), or >= 8 parameters (**Low**).
+4. **How the type checker runs:** `tool: "auto"` tries `mypy`, then `pyright`, then `ty`. Only the changed files in the PR snapshot are checked (`mypy` runs with `--ignore-missing-imports --follow-imports=silent`), so errors that depend on unchanged files are not reported.
+5. **Repository configuration (base commit only):**
+   - `ruff` reads `ruff.toml`, `.ruff.toml`, or `[tool.ruff]` from `pyproject.toml` on the base commit; when found, it replaces `select`, `ignore`, and `line_length`.
+   - `mypy` reads `[tool.mypy]` from base `pyproject.toml`, but ignores it if it specifies `plugins` (mypy plugins execute Python code).
+   - `pyright` and `ty` do not read repository config and run with `cwd` set to the staged snapshot directory.
+6. **Limits and failure handling:** Files over 512 KB are skipped with a note; each tool has a 30 s timeout and a 4 MB output cap; missing or failing tools are skipped with a one-line note (exit code 2 prints the tool's error line).
+7. **Viewer suggestions and prompts:** When `ruff` returns a `fix.message`, the finding displays a **Suggestion:** line and **Comment** pre-fills it into the draft. The **Suggestions** tab also flags added `print(` calls as debug-output prompts.
+
+### Reviewing C and C++
+
+When a PR/MR touches `.c`, `.h`, `.cc`, `.cpp`, or `.hpp` files, `pr_pull` layers built-in checks, `cstdcheck`, optional external tools, and CI parsers:
+
+1. **Built-in checks on added lines (no installs required):**
+   - `LOCAL-BANNED-FUNC` (**Medium**): `strcpy`, `strcat`, `sprintf`, `vsprintf`, `gets`, `atoi`, `atol`, `atof`, `strtok`.
+   - Cross-language checks (**Low**): `LOCAL-TAB` (Makefiles exempt), `LOCAL-TRAILING-WS`, `LOCAL-LONG-LINE` (> 120 columns), and `LOCAL-TODO`.
+2. **Built-in C complexity:** When `lizard` is not installed, `pr_pull` computes an approximate decision-point complexity per function (`_c_functions`) and records the previous (`was`) complexity against the original base file so the **Complex function** suggestion highlights functions that got worse.
+3. **`cppcheck` (optional, GPL-3):** Runs on `.c`, `.h`, `.cc`, `.cpp`, and `.hpp` files when `cppcheck` is on `PATH`, using `--enable=warning,style,portability --inline-suppr` (so inline `// cppcheck-suppress` comments are honoured). Severities map as: `error` -> **High**, `warning` -> **Medium**, and `style`/`performance`/`portability`/`information` -> **Low**.
+4. **`flawfinder` (optional, GPL-2) and `lizard` (optional, MIT):** `flawfinder` flags risky C/C++ calls with CWE numbers (level 4 and 5 -> **High**, level 3 -> **Medium**, level 2 -> **Low**). `lizard` checks function complexity, length, and parameter count.
+5. **Built-in C coding standards checker (`cstdcheck`, stdlib-only):**
+   - **Activation and lookup order:** Checked in order: (1) `--cstdcheck-config FILE`, (2) `"cstdcheck"` key in `--analysis-config FILE`, (3) base commit `/.cstdcheck.yml` or `/.cstdcheck.yaml`, (4) base commit `/.pr_pull.json` `"cstdcheck"` key, (5) user settings `.cstdcheck.yml`/`.yaml`, (6) user settings `.pr_pull.json` `"cstdcheck"` key, (7) built-in defaults (only when `--cstdcheck` is passed or the UI **C standards** / **Run C standards check** button is clicked). Changes to `/.cstdcheck.yml` in the PR head are ignored with a warning.
+   - **Config keys:** Top-level `exclude` (list of globs), `enabled` (boolean), and `rules` mapping rule IDs to either a boolean (`rule-id: false`) or `{enabled, severity, ...options}`. Generate a commented starter file with `python pr_pull.py --print-cstdcheck-config > .cstdcheck.yml`.
+   - **Severity mapping:** `error` -> **High**, `warning` -> **Medium** (findings are review aids and never fail a pull).
+   - **Inline waivers:** Add `/* cstd-allow: rule-id, justification */` on the same line or the previous line.
+   - **Matching headers and limits:** For `non-static-function`, `pr_pull` fetches up to 40 matching sibling and locally `#include`d `.h` files from the PR commit. Files over 512 KB are skipped with a note.
+   - **All 46 rule IDs by section:**
+     - *File organisation:* `file-name`, `file-header`, `file-header-tags`, `group-close`, `section-order`, `function-order`, `include-guard`, `guard-name`, `system-include`
+     - *Layout and formatting:* `tabs`, `line-length`, `indent`, `brace-style`, `brace-style-type`, `missing-braces`, `spacing`, `comment-blank-line`, `decl-blank-line`
+     - *Statements and declarations:* `one-statement`, `one-declaration`, `init-separate`, `mixed-declarations`, `shadowing`, `switch-default`, `switch-fallthrough`, `switch-default-break`
+     - *Comments and documentation:* `doc-comment`, `doc-tags`, `issue-link`
+     - *Naming:* `name-macro`, `name-type`, `name-function`, `name-variable`
+     - *Programming practices:* `define-type`, `bool-literal`, `union-use`, `goto-use`, `do-while`, `magic-number`, `file-scope-data`, `non-static-function`, `assign-condition`, `chained-assignment`, `embedded-assignment`, `parentheses`, `ternary-parentheses`, `multiple-returns`, `pointer-check`
+6. **CI parser severity mapping:**
+   - **C-STAT diff report (`cstat`):** `high` -> **High**, `medium` -> **Medium**, `low` -> **Low** (retaining `new` / `changed` / `unchanged` status).
+   - **Compiler/log text parser (`text`):** Accepts GCC (`file.c:12:5: warning: msg [rule]`), MSVC (`file.c(12,5): warning C4100: msg`), and IAR (`file.c(12) : Warning[Pe177]: msg`) lines. `fatal error` / `error` -> **High**, `warning` -> **Medium**, and `note` / `info` / `style` / `performance` / `portability` -> **Low**.
+7. **Rule-based C suggestions:** The **Suggestions** tab also highlights dynamic allocation (`malloc`/`calloc`/`realloc`), debug output (`printf`/`puts`/`OutputDebugString`), formatting-only changes, complex functions, and changed public declarations in `.h`/`.hpp` headers.
 
 ### Optional local analysers and built-in Markdown checks
 
@@ -238,10 +331,7 @@ Install optional tools for additional local findings on the latest version of ch
 python pr_pull.py --install-tools    # installs lizard, flawfinder and ruff (--user)
 ```
 
-- **Python:** `ruff` (lint + format checks, read-only), plus `mypy`, `pyright`, or `ty` automatically if installed on `PATH`, alongside `lizard`.
-- **Markdown:** Built-in stdlib checks (`MD-H1`, `MD-HLEVEL`, `MD-FENCE`, `MD-UNCLOSED`, `MD-WS`, `MD-FRONTMATTER`, `MD-LINK`) run automatically on `.md`/`.mdx` files with no installs, plus optional `pymarkdownlnt` or `markdownlint-cli2` when present on `PATH`.
-- **C/C++:** `flawfinder`, `lizard`, `cppcheck`, and the built-in `cstdcheck`.
-- Tune Python and Markdown local rules under the optional `"local"` section of `.pr_pull.json` (read from the base/target commit; base `pyproject.toml` `[tool.ruff]` and plugin-free `[tool.mypy]` tables are supported automatically).
+- **Markdown:** Built-in stdlib checks (`MD-H1`, `MD-HLEVEL`, `MD-FENCE`, `MD-UNCLOSED`, `MD-WS`, `MD-FRONTMATTER`, `MD-LINK`) run automatically on `.md`/`.mdx` files with no installs, plus optional `pymarkdownlnt` or `markdownlint-cli2` (with base `.markdownlint.json` / `.markdownlintrc` support) when present on `PATH`.
 
 ## 7. Provider differences at a glance
 
@@ -301,13 +391,13 @@ pr-42/
 | `--analysis-config FILE` | Use an explicit `.pr_pull.json` config file |
 | `--analysis-step REGEX` | Filter CI steps/jobs by regex (overrides config file) |
 | `--analysis-artifact REGEX` | Filter CI artifacts by regex (overrides config file) |
-| `--cstdcheck` | Run the built-in C coding standards checker on `.c` and `.h` files |
-| `--cstdcheck-config FILE` | YAML (`.cstdcheck.yml`) or JSON config for `cstdcheck` (implies `--cstdcheck`) |
+| `--cstdcheck` | Run the built-in C coding standards checker on `.c` and `.h` files (implies `--versions`) |
+| `--cstdcheck-config FILE` | YAML (`.cstdcheck.yml`) or JSON config for `cstdcheck` (implies `--cstdcheck` and `--versions`) |
 | `--print-cstdcheck-config` | Print the default commented `.cstdcheck.yml` configuration and exit |
 | `-o DIR` / `--keep-history` | Custom output directory / timestamped snapshot subdirectory |
 | `--api-version VER` | Azure DevOps REST API version (default `5.0`) |
 | `--update` / `--no-update-check` | Fast-forward `git pull` update / skip startup version check |
-| `--install-tools` | Install optional `lizard` and `flawfinder` analysers (`pip install --user`) |
+| `--install-tools` | Install optional `lizard`, `flawfinder` and `ruff` analysers (`pip install --user`) |
 
 ## 10. Troubleshooting
 
