@@ -71,7 +71,7 @@ function render(){
 function init(){
  document.title='PR '+D.pr.id+' review';
  $('#title').textContent='#'+D.pr.id+' '+D.pr.title;
- $('#sub').textContent=D.pr.status+' · '+D.pr.author+' · '+D.pr.source+' → '+D.pr.target+(D.tool?' · ado_pr_pull v'+D.tool.version+' ('+D.tool.date+')':'');
+ $('#sub').textContent=D.pr.status+' · '+D.pr.author+' · '+D.pr.source+' → '+D.pr.target+(D.tool?' · pr_pull v'+D.tool.version+' ('+D.tool.date+')':'');
  const lat=()=>latestId(),prevId=()=>D.iterations.length>1?D.iterations[D.iterations.length-2].id:0;
  const chip=(id,label,title)=>el('label',{class:'chip',title},el('input',{type:'checkbox',id}),label);
  $('#bar').append(

@@ -1,5 +1,5 @@
 import unittest
-from ado_pr_pull import insight, update
+from pr_pull import insight, update
 
 OLD = "static const T p =\n{\n    .a = {4,0},\n    .b = 1.2,\n    .c = 4\n};\nint x;\n"
 NEW = "static const T p = {\n    .a = {4, 0},\n    .b = 1.2, .c = 4\n};\nint x;\n"
@@ -45,13 +45,13 @@ class ViewerFeatures(unittest.TestCase):
     """Cheap guards that the new viewer parts exist and are wired in."""
 
     def test_parts_present(self):
-        from ado_pr_pull.viewer import render_page
+        from pr_pull.viewer import render_page
         html = render_page({"pr": {"id": 1, "title": "t", "repo": "P/R"}, "iterations": [], "files": [], "threads": []})
         for name in ("checklistPanel", "summaryMd", "searchView", "wordRanges", "Word highlights"):
             self.assertIn(name, html)
 
     def test_no_em_dash_in_generated_summary_code(self):
-        from ado_pr_pull.viewer import VIEWER_DIR
+        from pr_pull.viewer import VIEWER_DIR
         self.assertNotIn("—", (VIEWER_DIR / "10b_checklist.js").read_text("utf-8"))
 
 
@@ -64,7 +64,7 @@ class BlankLines(unittest.TestCase):
 
     def test_viewer_diff_drops_blank_only_changes(self):
         import json, shutil, subprocess
-        from ado_pr_pull.viewer import VIEWER_DIR
+        from pr_pull.viewer import VIEWER_DIR
         node = shutil.which("node")
         if not node:
             self.skipTest("node not installed")
@@ -80,7 +80,7 @@ console.log(JSON.stringify([show('a\\n\\n\\n\\nb','a\\nb',true),show('a\\n\\n\\n
 class SuggestionRules(unittest.TestCase):
     def test_line_rules(self):
         import json, shutil, subprocess
-        from ado_pr_pull.viewer import VIEWER_DIR
+        from pr_pull.viewer import VIEWER_DIR
         node = shutil.which("node")
         if not node:
             self.skipTest("node not installed")

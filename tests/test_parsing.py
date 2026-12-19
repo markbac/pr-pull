@@ -1,9 +1,9 @@
 import json
 import unittest
 
-from ado_pr_pull import analysis as A
-from ado_pr_pull.api import parse_target
-from ado_pr_pull.versions import safe_dest
+from pr_pull import analysis as A
+from pr_pull.api import parse_target
+from pr_pull.versions import safe_dest
 from pathlib import Path
 
 

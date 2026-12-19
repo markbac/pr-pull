@@ -2,7 +2,7 @@ import json
 import time
 import unittest
 
-from ado_pr_pull import insight as I
+from pr_pull import insight as I
 
 
 def hist(**versions):

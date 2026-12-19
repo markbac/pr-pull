@@ -1,9 +1,11 @@
+import contextlib
+import io
 import json
 import os
 import stat
 import unittest
 
-from ado_pr_pull import config
+from pr_pull import config
 
 from .support import isolated_settings
 
@@ -45,6 +47,51 @@ class Settings(unittest.TestCase):
             pat, source = config.obtain_pat("h", "ADO_PAT", "label")
             self.assertEqual((pat, source), ("from-env", "environment"))
             self.assertFalse(config.config_path().exists())
+
+    def test_existing_ado_pr_pull_settings_are_copied_once(self):
+        with isolated_settings() as tmp:
+            old_dir = tmp / "ado_pr_pull"
+            old_dir.mkdir()
+            (old_dir / "tokens.json").write_text(json.dumps({"ado.example.test": "saved-pat"}))
+            (old_dir / "repos.json").write_text(json.dumps({
+                "default": "r",
+                "repos": {"r": "https://ado.example.test/tfs/C/P/_git/R"},
+            }))
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertEqual(config.load_pat("ado.example.test"), "saved-pat")
+                self.assertEqual(config.repo_url_for(), "https://ado.example.test/tfs/C/P/_git/R")
+
+            new_dir = tmp / "pr_pull"
+            self.assertTrue((new_dir / "tokens.json").is_file())
+            self.assertTrue((new_dir / "repos.json").is_file())
+            self.assertEqual(buf.getvalue().count("Copied existing settings"), 1)
+            if os.name == "posix":
+                self.assertEqual(stat.S_IMODE((new_dir / "tokens.json").stat().st_mode), 0o600)
+
+    def test_new_settings_folder_takes_precedence_over_old(self):
+        with isolated_settings() as tmp:
+            old_dir = tmp / "ado_pr_pull"
+            old_dir.mkdir()
+            (old_dir / "tokens.json").write_text(json.dumps({"h": "old-pat"}))
+            new_dir = tmp / "pr_pull"
+            new_dir.mkdir()
+            (new_dir / "tokens.json").write_text(json.dumps({"h": "new-pat"}))
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertEqual(config.load_pat("h"), "new-pat")
+            self.assertEqual(buf.getvalue(), "")
+
+    def test_empty_old_settings_folder_is_not_copied(self):
+        with isolated_settings() as tmp:
+            (tmp / "ado_pr_pull").mkdir()
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertIsNone(config.load_pat("h"))
+            self.assertFalse((tmp / "pr_pull").exists())
+            self.assertEqual(buf.getvalue(), "")
 
 
 if __name__ == "__main__":

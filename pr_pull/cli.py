@@ -72,7 +72,7 @@ def main():
     ap.add_argument("--install-tools", action="store_true",
                     help="pip install the optional analysers (lizard, flawfinder) for the current user")
     ap.add_argument("--version", action="version",
-                    version=f"ado_pr_pull {__version__} ({__date__})")
+                    version=f"pr_pull {__version__} ({__date__})")
     ap.add_argument("--analysis-step", metavar="REGEX",
                     help="only build warnings from pipeline steps whose name matches")
     ap.add_argument("--analysis-artifact", metavar="REGEX", default=DEFAULT_ARTIFACT_RE,
@@ -122,7 +122,7 @@ def main():
             ap.error("give a pull request URL or number, or use --set-pat")
         return
 
-    print(f"ado_pr_pull {__version__} ({__date__})")
+    print(f"pr_pull {__version__} ({__date__})")
     if args.update:
         ok, message = update.update()
         print(message)

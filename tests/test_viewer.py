@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ado_pr_pull import viewer
+from pr_pull import viewer
 
 DATA = {"pr": {"id": 1, "title": "t", "status": "active", "author": "a", "created": "", "source": "s",
                "target": "m", "description": "", "repo": "P/R", "reviewers": []},

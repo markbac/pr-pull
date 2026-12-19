@@ -77,7 +77,7 @@ function summaryMd(){
  L.push('# Review summary: PR '+p.id+' '+p.title,'');
  L.push('- Repository: '+p.repo,'- Author: '+p.author,'- Branches: '+p.source+' -> '+p.target,'- Status: '+p.status,
   '- Iterations: '+D.iterations.length+' (reviewing up to iteration '+latestId()+')','- Date of summary: '+new Date().toISOString().slice(0,10),
-  '- Files reviewed: '+rv+' of '+D.files.length,(D.tool?'- Produced by ado_pr_pull '+D.tool.version+' ('+D.tool.date+')':''),'');
+  '- Files reviewed: '+rv+' of '+D.files.length,(D.tool?'- Produced by pr_pull '+D.tool.version+' ('+D.tool.date+')':''),'');
  L.push('## Checklist','');chk.items.forEach(it=>{const h=autoHint(it.id);L.push('- ['+(chk.done[it.id]?'x':' ')+'] '+it.t+(h?' ('+h+')':''))});L.push('');
  if((chk.notes||'').trim())L.push('## Notes','',chk.notes.trim(),'');
  const rk=riskyFiles();if(rk.length){L.push('## Risky areas','');rk.forEach(r=>L.push('- '+r.f.path+': '+r.why.join(', ')));L.push('')}

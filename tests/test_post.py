@@ -1,6 +1,6 @@
 import unittest
 
-from ado_pr_pull.post import check_draft
+from pr_pull.post import check_draft
 
 
 class CheckDraft(unittest.TestCase):

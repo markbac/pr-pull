@@ -1,4 +1,4 @@
-# ado_pr_pull
+# pr_pull
 
 Review Azure DevOps Server pull requests locally. Standard library Python 3.9+, no installs.
 
@@ -29,15 +29,15 @@ The PAT needs Code (Read), plus Code (Read & write) to post comments and Build (
 ## Settings and secrets
 
 Nothing server-specific, no token and no repo is stored in this repository or in the code. Settings
-live in `%APPDATA%\ado_pr_pull\` (`tokens.json`, `repos.json`). The PAT file is plain text protected
+live in `%APPDATA%\pr_pull\` (`tokens.json`, `repos.json`); an existing `%APPDATA%\ado_pr_pull\` folder is copied across automatically on first run. The PAT file is plain text protected
 by your Windows profile permissions only, so use a short-lived, narrowly scoped PAT, or set the
 `ADO_PAT` environment variable instead and nothing is saved.
 
 ## Layout
 
 - `pr_pull.py`, `pr_pull.ps1`: launchers
-- `ado_pr_pull/`: the package (`api`, `config`, `pull`, `analysis`, `insight`, `post`, `server`, `viewer`)
-- `ado_pr_pull/viewer/`: page template, stylesheet and numbered JavaScript parts, assembled into one page
+- `pr_pull/`: the package (`api`, `config`, `pull`, `analysis`, `insight`, `post`, `server`, `viewer`)
+- `pr_pull/viewer/`: page template, stylesheet and numbered JavaScript parts, assembled into one page
 - `tests/`: unit and end-to-end tests against a fake Azure DevOps server
 
 ## Tests
@@ -91,7 +91,7 @@ Alongside the built-in checks, the tool runs these on the latest version of the 
 - `pip install flawfinder` (GPL-2): risky C and C++ calls such as `strcpy` and `sprintf`, with CWE numbers. Level 4 and 5 are High, level 3 is Medium, level 2 is Low.
 - `cppcheck` (GPL-3): as before, if it is on your PATH.
 
-`pr_pull.ps1` installs lizard and flawfinder for the current user the first time it runs (`pip install --user`), and carries on without them if that fails. Set `ADO_PR_PULL_NO_INSTALL=1` to stop it trying. From Python, `python pr_pull.py --install-tools` does the same.
+`pr_pull.ps1` installs lizard and flawfinder for the current user the first time it runs (`pip install --user`), and carries on without them if that fails. Set `PR_PULL_NO_INSTALL=1` (or `ADO_PR_PULL_NO_INSTALL=1`) to stop it trying. From Python, `python pr_pull.py --install-tools` does the same.
 
 Their findings appear on the Analysis page under their own tool names, with the same Category, Severity and "new in this PR" filters as the pipeline results.
 

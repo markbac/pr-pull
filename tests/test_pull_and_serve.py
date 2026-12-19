@@ -7,12 +7,12 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-from ado_pr_pull import server
-from ado_pr_pull.analysis import collect
-from ado_pr_pull.api import parse_target
-from ado_pr_pull.insight import with_local
-from ado_pr_pull.pull import pull
-from ado_pr_pull.viewer import build_data, render_page, write_html
+from pr_pull import server
+from pr_pull.analysis import collect
+from pr_pull.api import parse_target
+from pr_pull.insight import with_local
+from pr_pull.pull import pull
+from pr_pull.viewer import build_data, render_page, write_html
 
 from .support import MockAdo, analysis_opts, make_api
 

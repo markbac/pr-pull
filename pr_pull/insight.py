@@ -244,7 +244,7 @@ def _builtin(path, text, added, iteration):
 
     def add(line, sev, rule, msg):
         found.append(finding(raw=path, path=path, line=line, sev=sev, rule=rule, msg=msg,
-                             src="built-in checks", tool="ado_pr_pull", build="local",
+                             src="built-in checks", tool="pr_pull", build="local",
                              iter=iteration, local=True, status="new"))
 
     for n, line in enumerate(_lines(text), start=1):
@@ -311,7 +311,7 @@ def cppcheck_findings(history, latest):
         except (OSError, subprocess.TimeoutExpired) as e:
             print(f"  cppcheck failed: {e}", file=sys.stderr)
             return []
-        for f in parse_cppcheck_xml(r.stderr, "cppcheck run by ado_pr_pull"):
+        for f in parse_cppcheck_xml(r.stderr, "cppcheck run by pr_pull"):
             raw = Path(f["raw"])
             try:
                 path = "/" + raw.relative_to(root).as_posix()
@@ -397,7 +397,7 @@ def flawfinder_findings(history, latest):
             found.append(finding(raw=path, path=path, line=line, sev=FLAW_SEV.get(level, "note"),
                                  rule=(row.get("RuleId") or "") + (" " + row["CWEs"].split(",")[0] if row.get("CWEs") else ""),
                                  msg=(row.get("Warning") or row.get("Name", "")).strip() + (" " + hint if hint else ""),
-                                 src="flawfinder run by ado_pr_pull", tool="flawfinder", build="local",
+                                 src="flawfinder run by pr_pull", tool="flawfinder", build="local",
                                  iter=latest, local=True, status="new" if line in added else "unchanged"))
     return found
 
@@ -444,7 +444,7 @@ def lizard_findings(history, latest, ccn=15, nloc=150, params=8):
             new = any(start <= x <= end for x in added)
             for rule, sev, why in problems:
                 found.append(finding(raw=path, path=path, line=start, sev=sev, rule=rule, msg=f"{row[7]}(): {why}",
-                                     src="lizard run by ado_pr_pull", tool="lizard", build="local",
+                                     src="lizard run by pr_pull", tool="lizard", build="local",
                                      iter=latest, local=True, status="new" if new else "unchanged"))
     return found
 

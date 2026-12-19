@@ -7,9 +7,44 @@ import urllib.parse
 from pathlib import Path
 
 
-def config_path():
+_SETTINGS_FILES = ("tokens.json", "repos.json")
+
+
+def _migrate_settings(old_dir, new_dir):
+    files = [name for name in _SETTINGS_FILES if (old_dir / name).is_file()]
+    if not files:
+        return False
+    try:
+        new_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        for name in files:
+            src, dst = old_dir / name, new_dir / name
+            data = src.read_bytes()
+            if name == "tokens.json":
+                fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "wb") as f:
+                    f.write(data)
+                os.chmod(dst, 0o600)
+            else:
+                dst.write_bytes(data)
+    except OSError:
+        return False
+    print(f"Copied existing settings from {old_dir} to {new_dir}")
+    return True
+
+
+def config_dir():
     base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
-    return Path(base) / "ado_pr_pull" / "tokens.json"
+    new_dir = Path(base) / "pr_pull"
+    old_dir = Path(base) / "ado_pr_pull"
+    if not new_dir.exists() and old_dir.is_dir():
+        if not _migrate_settings(old_dir, new_dir):
+            if any((old_dir / name).is_file() for name in _SETTINGS_FILES):
+                return old_dir
+    return new_dir
+
+
+def config_path():
+    return config_dir() / "tokens.json"
 
 
 def load_pat(host):

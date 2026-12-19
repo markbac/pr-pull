@@ -5,8 +5,8 @@ import re
 import tempfile
 from pathlib import Path
 
-from ado_pr_pull.analysis import DEFAULT_ARTIFACT_RE
-from ado_pr_pull.api import Api, parse_target
+from pr_pull.analysis import DEFAULT_ARTIFACT_RE
+from pr_pull.api import Api, parse_target
 
 from .mock_ado import MockAdo, TOKEN
 

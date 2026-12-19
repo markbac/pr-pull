@@ -51,10 +51,10 @@ class NoSecretsOrServers(unittest.TestCase):
 
     def test_tokens_are_never_written_by_the_code_outside_the_settings_folder(self):
         # save_pat is the only writer, and it targets config_path().
-        writers = [str(p.relative_to(ROOT)) for p in SOURCES
+        writers = [p.relative_to(ROOT).as_posix() for p in SOURCES
                    if p.suffix == ".py" and "tests" not in p.parts
                    and re.search(r"tokens\.json", p.read_text("utf-8"))]
-        self.assertEqual(writers, ["ado_pr_pull/config.py"])
+        self.assertEqual(writers, ["pr_pull/config.py"])
 
 
 if __name__ == "__main__":
