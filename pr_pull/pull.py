@@ -4,6 +4,7 @@ import shutil
 import sys
 
 from .analysis import collect
+from . import cstdcheck
 from .insight import own_findings, stats, with_local
 from .progress import track
 from .providers import as_provider
@@ -11,17 +12,87 @@ from .report import render, thread_views
 from .versions import safe_dest, save_versions
 
 
+def combined_local(bundle):
+    """Merge standard local findings with any cstdcheck findings."""
+    base = list(bundle.get("local") or [])
+    cstd = (bundle.get("cstdcheck") or {}).get("findings") or []
+    return base + list(cstd)
+
+
+def run_cstdcheck(provider, pr, iterations, history, *, cstdcheck_opts=None, force=False):
+    """Discover cstdcheck config and run when opted in or explicitly triggered.
+
+    Returns {'available': bool, 'ran': bool, 'source': str | None, 'disabled': str | None,
+             'findings': list, 'warnings': list, 'error': str | None}.
+    """
+    available = cstdcheck.has_c_files(history)
+    state = {"available": available, "ran": False, "source": None, "disabled": None,
+             "findings": [], "warnings": [], "error": None}
+    if not available:
+        return state
+    opts = cstdcheck_opts or {}
+    enabled = force or bool(opts.get("enabled"))
+    base_commit = (iterations[0].get("base_commit") if iterations else "") or ""
+    head_commit = pr.get("head_commit") or (iterations[-1].get("commit") if iterations else "") or ""
+    config_path = opts.get("config_path")
+    analysis_config_path = opts.get("analysis_config_path")
+    try:
+        cfg, source, warnings = cstdcheck.discover_config(
+            provider, base_commit, head_commit=head_commit,
+            config_path=config_path, analysis_config_path=analysis_config_path,
+            enabled=enabled,
+        )
+    except cstdcheck.ConfigError as e:
+        if config_path is not None:
+            raise
+        print(f"  cstdcheck config error ({e}); skipping cstdcheck", file=sys.stderr)
+        state["warnings"].append(str(e))
+        state["error"] = str(e)
+        return state
+    except Exception as e:  # extras only: never abort the PR pull on unexpected config/provider errors
+        msg = f"cstdcheck skipped: {e!r}"
+        print(f"  {msg}", file=sys.stderr)
+        state["warnings"].append(msg)
+        state["error"] = msg
+        return state
+    for w in warnings:
+        print(f"  note: {w}", file=sys.stderr)
+    state["warnings"] = list(warnings)
+    if cfg is None:
+        if source is not None:
+            state["source"] = source
+            state["disabled"] = source
+        return state
+    run_warnings = []
+    try:
+        findings = cstdcheck.run_on_history(
+            history, iterations, cfg, provider=provider, head_commit=head_commit,
+            source_label=f"cstdcheck ({source})", warnings=run_warnings,
+        )
+    except Exception as e:  # extras only: a parser bug must not abort the pull or refresh
+        msg = f"cstdcheck skipped: {e!r}"
+        print(f"  {msg}", file=sys.stderr)
+        state["warnings"].append(msg)
+        state["error"] = msg
+        return state
+    for w in run_warnings:
+        print(f"  note: {w}", file=sys.stderr)
+    state["warnings"].extend(run_warnings)
+    state.update(ran=True, source=source, findings=findings)
+    return state
+
+
 def write_reports(out, bundle):
     (out / "pr.json").write_text(json.dumps(bundle.get("raw_pr", bundle["pr"]), indent=2), encoding="utf-8")
     (out / "threads.json").write_text(json.dumps(bundle.get("raw_threads", bundle["threads"]), indent=2), encoding="utf-8")
     (out / "summary.md").write_text(
         render(bundle["pr"], bundle["entries"], bundle["views"], bundle["iterations"],
-               with_local(bundle.get("analysis"), bundle.get("local")),
+               with_local(bundle.get("analysis"), combined_local(bundle)),
                provider=bundle.get("provider", "ado")),
         encoding="utf-8")
 
 
-def pull(provider, pr_id, out, versions, analysis=None):
+def pull(provider, pr_id, out, versions, analysis=None, cstdcheck_opts=None):
     """Fetch the PR into `out`. Returns the data the viewer and reports are built from.
 
     `analysis` is the options dict for static analysis findings, or None to skip them."""
@@ -66,6 +137,9 @@ def pull(provider, pr_id, out, versions, analysis=None):
             bundle["stats"] = stats(provider, pr, bundle["history"], iterations)
         except Exception as e:  # extras only: the PR itself is still shown
             print(f"  extra checks and statistics skipped: {e!r}", file=sys.stderr)
+        bundle["cstdcheck"] = run_cstdcheck(
+            provider, pr, iterations, bundle["history"], cstdcheck_opts=cstdcheck_opts,
+        )
     if analysis is not None:
         bundle["analysis"] = collect(provider, pr, pr_id, iterations, entries, analysis, out)
     write_reports(out, bundle)

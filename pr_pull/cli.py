@@ -27,14 +27,14 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from . import __date__, __version__, update
+from . import __date__, __version__, cstdcheck, update
 from .analysis import AnalysisConfigError, info, make_analysis_opts
 from .analysis_config import load_config_file
 from .config import add_repo, load_repos, repo_url_for
 from .insight import with_local
 from .post import post_main
 from .providers import open_provider, set_provider_pat
-from .pull import pull
+from .pull import combined_local, pull
 from .server import serve
 from .viewer import write_html
 
@@ -88,6 +88,15 @@ def main():
     ap.add_argument("--analysis-info", action="store_true",
                     help="show the active analysis config and what the PR's pipeline runs publish, "
                          "then exit")
+    ap.add_argument("--cstdcheck", action="store_true",
+                    help="run the built-in C coding standards checker on .c and .h files "
+                         "(implies --versions; also runs automatically when configured in "
+                         ".cstdcheck.yml or .pr_pull.json)")
+    ap.add_argument("--cstdcheck-config", metavar="FILE",
+                    help="YAML (.cstdcheck.yml) or JSON config file for cstdcheck "
+                         "(implies --cstdcheck and --versions)")
+    ap.add_argument("--print-cstdcheck-config", action="store_true",
+                    help="print the default commented .cstdcheck.yml configuration and exit")
     ap.add_argument("--html", action="store_true",
                     help="also write review.html, an offline viewer for diffs between "
                          "versions with comments in place (implies --versions)")
@@ -101,6 +110,9 @@ def main():
                     help="Azure DevOps API version: 5.0/5.1 for Server 2019, 6.0 for 2020, 7.0 for 2022+")
     args = ap.parse_args()
 
+    if args.print_cstdcheck_config:
+        print(cstdcheck.format_default_config(), end="")
+        return
     if args.install_tools:
         raise SystemExit(update.install_tools())
     if args.add_repo:
@@ -160,14 +172,28 @@ def main():
         info(provider, provider.get_pr(pr_id), pr_id, provider.list_iterations(pr_id), info_opts)
         return
 
+    if args.cstdcheck_config:
+        try:
+            cstdcheck.load_config_file(args.cstdcheck_config)
+        except cstdcheck.ConfigError as e:
+            ap.error(str(e))
+    cstdcheck_opts = {
+        "enabled": bool(args.cstdcheck or args.cstdcheck_config),
+        "config_path": args.cstdcheck_config,
+        "analysis_config_path": args.analysis_config,
+    }
+
     out = Path(args.out or f"pr-{pr_id}")
     if args.keep_history:
         out = out / datetime.now().strftime("%Y%m%d-%H%M%S")
-    bundle = pull(provider, pr_id, out, args.versions or args.html or args.serve, analysis)
+    bundle = pull(provider, pr_id, out,
+                  args.versions or args.html or args.serve or cstdcheck_opts["enabled"],
+                  analysis, cstdcheck_opts=cstdcheck_opts)
     if args.html:
         write_html(out, bundle["pr"], bundle["iterations"], bundle["entries"],
                    bundle["history"], bundle["views"], provider.repo_label,
-                   with_local(bundle.get("analysis"), bundle.get("local")), bundle.get("stats"),
+                   with_local(bundle.get("analysis"), combined_local(bundle)), bundle.get("stats"),
                    provider=provider.name or "ado")
     if args.serve:
-        serve(provider, pr_id, out, bundle, args.port, not args.no_open, analysis)
+        serve(provider, pr_id, out, bundle, args.port, not args.no_open, analysis,
+              cstdcheck_opts=cstdcheck_opts)

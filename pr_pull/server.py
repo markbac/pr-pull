@@ -8,10 +8,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from .analysis import collect
+from . import cstdcheck
 from .insight import with_local
 from .post import check_draft, post_draft
 from .providers import PostError, Provider, as_provider, provider_meta
-from .pull import pull, write_reports
+from .pull import combined_local, pull, run_cstdcheck, write_reports
 from .report import thread_views
 from .viewer import build_data, render_page
 
@@ -21,7 +22,7 @@ MAX_BODY = 2_000_000
 class State:
     """Everything the web handlers share. Handlers run one at a time under `lock`."""
 
-    def __init__(self, provider, *args, analysis=None):
+    def __init__(self, provider, *args, analysis=None, cstdcheck_opts=None):
         # Accept both State(provider, pr_id, out, bundle, analysis=None)
         # and the legacy State(api, collection, project, repo, pr_id, version, host, out, bundle, analysis=None).
         if isinstance(provider, Provider):
@@ -37,6 +38,7 @@ class State:
 
         self.pr_id, self.out = pr_id, out
         self.bundle, self.analysis = bundle, analysis
+        self.cstdcheck_opts = dict(cstdcheck_opts) if cstdcheck_opts else {}
         self.token = secrets.token_urlsafe(24)  # page and API calls need this
         self.lock = threading.Lock()
         self.write_provider = self.provider.default_write_provider()
@@ -44,9 +46,20 @@ class State:
     def data(self):
         b = self.bundle
         d = build_data(b["pr"], b["iterations"], b["entries"], b["history"], b["views"],
-                       self.provider.repo_label, with_local(b.get("analysis"), b.get("local")),
+                       self.provider.repo_label, with_local(b.get("analysis"), combined_local(b)),
                        b.get("stats"), provider=self.provider.name or "ado")
-        d["live"] = {"token": self.token, "hasWriteToken": self.write_provider is not None}
+        cs = b.get("cstdcheck") or {}
+        d["live"] = {
+            "token": self.token,
+            "hasWriteToken": self.write_provider is not None,
+            "cstdcheck": {
+                "available": bool(cs.get("available", cstdcheck.has_c_files(b.get("history")))),
+                "ran": bool(cs.get("ran")),
+                "source": cs.get("source"),
+                "disabled": cs.get("disabled"),
+                "count": len(cs.get("findings") or []),
+            },
+        }
         return d
 
     def refresh(self):
@@ -58,7 +71,8 @@ class State:
             return [(i["id"], i["commit"]) for i in its]
 
         if sig(iterations) != sig(b["iterations"]):
-            self.bundle = pull(self.provider, self.pr_id, self.out, True, self.analysis)
+            self.bundle = pull(self.provider, self.pr_id, self.out, True, self.analysis,
+                               cstdcheck_opts=self.cstdcheck_opts)
             return
         threads = self.provider.list_threads(self.pr_id, iterations[-1]["id"])
         pr = self.provider.get_pr(self.pr_id)
@@ -130,6 +144,25 @@ class State:
         if data is None:
             return {"text": None}
         return {"text": None if b"\0" in data else data.decode("utf-8", "replace")}
+
+    def api_cstdcheck(self, body):
+        """Run or re-run the built-in C coding standards checker on demand from the UI."""
+        b = self.bundle
+        if not cstdcheck.has_c_files(b.get("history")):
+            raise PostError("No C or header files in this PR to check.")
+        self.cstdcheck_opts = {**self.cstdcheck_opts, "enabled": True}
+        try:
+            res = run_cstdcheck(
+                self.provider, b["pr"], b["iterations"], b["history"],
+                cstdcheck_opts=self.cstdcheck_opts, force=True,
+            )
+        except cstdcheck.ConfigError as e:
+            raise PostError(str(e))
+        if res.get("error"):
+            raise PostError(res["error"])
+        b["cstdcheck"] = res
+        write_reports(self.out, b)
+        return self.data()
 
     def api_token(self, body):
         token = body.get("token")
@@ -211,7 +244,7 @@ def make_handler(state):
                 return
             route = {"/api/post": state.api_post, "/api/token": state.api_token,
                      "/api/refresh": state.api_refresh, "/api/fileat": state.api_fileat,
-                     "/api/changes": state.api_changes}.get(path)
+                     "/api/changes": state.api_changes, "/api/cstdcheck": state.api_cstdcheck}.get(path)
             length = int(self.headers.get("Content-Length") or 0)
             if route is None:
                 return self._send(404, {"error": "Not found"})
@@ -232,10 +265,10 @@ def make_handler(state):
     return Handler
 
 
-def serve(provider, pr_id, out, bundle, port, open_browser, analysis=None):
+def serve(provider, pr_id, out, bundle, port, open_browser, analysis=None, cstdcheck_opts=None):
     provider = as_provider(provider)
     provider.set_web_mode()  # an expired read token is reported in the page, not prompted for
-    state = State(provider, pr_id, out, bundle, analysis=analysis)
+    state = State(provider, pr_id, out, bundle, analysis=analysis, cstdcheck_opts=cstdcheck_opts)
     for candidate in range(port, port + 20):
         try:
             server = ThreadingHTTPServer(("127.0.0.1", candidate), make_handler(state))

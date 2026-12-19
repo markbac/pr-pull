@@ -220,6 +220,16 @@ Example `.pr_pull.json`:
 - Supported `parser` values: `"auto"`, `"sarif"`, `"cppcheck"`, `"text"`, `"cstat"`, `"codequality"`.
 - **GitLab note:** Job logs read at most the last 4 MB (via HTTP `Range`) and only failed/warning jobs are downloaded by default unless `"jobs"` or `--analysis-step` is set. GitLab's `artifacts:reports:codequality` files are not exposed on the archive API unless also listed in `artifacts:paths` in `.gitlab-ci.yml`.
 
+### Built-in C coding standards checker (`cstdcheck`)
+
+`pr_pull` includes a zero-dependency C coding standards checker for `.c` and `.h` files with 46 configurable rules (file headers, Doxygen tags, include guards, layout, braces, naming, switch cases, pointer checks, and inline `/* cstd-allow: rule-id -- justification */` waivers):
+
+- **Automatic (opt-in):** Runs automatically when `/.cstdcheck.yml` (or a `"cstdcheck"` section in `/.pr_pull.json`) is present on the repository's base/target commit, or in your user settings folder. Both YAML and JSON are parsed with the standard library only.
+- **Trigger from the UI (`--serve`):** Whenever a PR/MR touches `.c` or `.h` files, click **C standards** in the header (or **Run C standards check** on the **Analysis** tab) to run or re-run it on demand.
+- **Trigger from the CLI:** Pass `--cstdcheck` or `--cstdcheck-config FILE`, or generate a commented starter file with `python pr_pull.py --print-cstdcheck-config > .cstdcheck.yml`.
+- **Header-aware checks:** For the `non-static-function` rule, `pr_pull` automatically fetches matching sibling `.h` files and locally `#include`d headers from the PR commit so functions declared in untouched headers are not falsely flagged.
+- Findings on lines changed by the PR are tagged `new`; pre-existing violations on untouched lines are tagged `unchanged`.
+
 ### Optional local analysers
 
 Install optional tools for additional local findings on the latest version of changed files:
@@ -288,6 +298,9 @@ pr-42/
 | `--analysis-config FILE` | Use an explicit `.pr_pull.json` config file |
 | `--analysis-step REGEX` | Filter CI steps/jobs by regex (overrides config file) |
 | `--analysis-artifact REGEX` | Filter CI artifacts by regex (overrides config file) |
+| `--cstdcheck` | Run the built-in C coding standards checker on `.c` and `.h` files |
+| `--cstdcheck-config FILE` | YAML (`.cstdcheck.yml`) or JSON config for `cstdcheck` (implies `--cstdcheck`) |
+| `--print-cstdcheck-config` | Print the default commented `.cstdcheck.yml` configuration and exit |
 | `-o DIR` / `--keep-history` | Custom output directory / timestamped snapshot subdirectory |
 | `--api-version VER` | Azure DevOps REST API version (default `5.0`) |
 | `--update` / `--no-update-check` | Fast-forward `git pull` update / skip startup version check |
