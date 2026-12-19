@@ -73,7 +73,7 @@ def main():
     ap.add_argument("--no-update-check", action="store_true",
                     help="do not look for a newer version at start up")
     ap.add_argument("--install-tools", action="store_true",
-                    help="pip install the optional analysers (lizard, flawfinder) for the current user")
+                    help="pip install the optional analysers (lizard, flawfinder, ruff) for the current user")
     ap.add_argument("--version", action="version",
                     version=f"pr_pull {__version__} ({__date__})")
     ap.add_argument("--analysis-config", metavar="FILE",

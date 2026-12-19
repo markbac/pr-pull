@@ -230,15 +230,18 @@ Example `.pr_pull.json`:
 - **Header-aware checks:** For the `non-static-function` rule, `pr_pull` automatically fetches matching sibling `.h` files and locally `#include`d headers from the PR commit so functions declared in untouched headers are not falsely flagged.
 - Findings on lines changed by the PR are tagged `new`; pre-existing violations on untouched lines are tagged `unchanged`.
 
-### Optional local analysers
+### Optional local analysers and built-in Markdown checks
 
 Install optional tools for additional local findings on the latest version of changed files:
 
 ```powershell
-python pr_pull.py --install-tools    # installs lizard and flawfinder (--user)
+python pr_pull.py --install-tools    # installs lizard, flawfinder and ruff (--user)
 ```
 
-Or install individually: `pip install lizard`, `pip install flawfinder`, and `cppcheck` on your `PATH`.
+- **Python:** `ruff` (lint + format checks, read-only), plus `mypy`, `pyright`, or `ty` automatically if installed on `PATH`, alongside `lizard`.
+- **Markdown:** Built-in stdlib checks (`MD-H1`, `MD-HLEVEL`, `MD-FENCE`, `MD-UNCLOSED`, `MD-WS`, `MD-FRONTMATTER`, `MD-LINK`) run automatically on `.md`/`.mdx` files with no installs, plus optional `pymarkdownlnt` or `markdownlint-cli2` when present on `PATH`.
+- **C/C++:** `flawfinder`, `lizard`, `cppcheck`, and the built-in `cstdcheck`.
+- Tune Python and Markdown local rules under the optional `"local"` section of `.pr_pull.json` (read from the base/target commit; base `pyproject.toml` `[tool.ruff]` and plugin-free `[tool.mypy]` tables are supported automatically).
 
 ## 7. Provider differences at a glance
 

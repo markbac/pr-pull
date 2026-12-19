@@ -180,6 +180,35 @@ class ProviderWordingAndStatuses(unittest.TestCase):
                 self.assertIn("| Unresolved |", out["summary"])
                 self.assertNotIn("iteration", out["summary"].lower())
 
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_analysis_category_and_suggestion_prefill(self):
+        parts = "\n".join(
+            (viewer.VIEWER_DIR / name).read_text("utf-8")
+            for name in ("01_core.js", "02_drafts.js", "05_diff.js", "07_analysis.js")
+        )
+        pr, iters, files, history, threads = _sample_bundle("github")
+        data = viewer.build_data(pr, iters, files, history, threads, "org/repo", provider="github")
+        harness = (
+            "const dataJson = " + json.dumps(json.dumps(data)) + ";\n"
+            "const document = { getElementById: () => ({ textContent: dataJson }) };\n"
+            "const localStorage = { getItem: () => null, setItem: () => {} };\n"
+            "const render = () => {};\n"
+            + parts + "\n"
+            "let captured = null;\n"
+            "function editor(o) { captured = o; return o; }\n"
+            "const f1 = { rule: 'B006', tool: 'ruff', category: 'bug', path: '/src/a.c', line: 1, iter: 1, msg: 'Mutable default', suggestion: 'Use None instead.' };\n"
+            "const f2 = { rule: 'MISRA-1', tool: 'C-STAT', msg: 'm' };\n"
+            "commentOnFinding(f1, { replaceChildren: () => {} });\n"
+            "console.log(JSON.stringify({ c1: cat(f1), c2: cat(f2), prefill: captured.value }));\n"
+        )
+        res = subprocess.run(["node", "-"], input=harness, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["c1"], "bug")
+        self.assertEqual(out["c2"], "MISRA")
+        self.assertIn("[B006]", out["prefill"])
+        self.assertIn("Suggestion: Use None instead.", out["prefill"])
+
 
 class ReportWording(unittest.TestCase):
     def test_summary_markdown_wording_per_provider(self):

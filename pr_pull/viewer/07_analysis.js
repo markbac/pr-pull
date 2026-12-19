@@ -1,5 +1,5 @@
 /* ---------- static analysis findings ---------- */
-const cat=f=>{const r=f.rule||'';if(/^MISRA/i.test(r))return 'MISRA';if(/^CERT/i.test(r))return 'CERT';if(/^AUTOSAR/i.test(r))return 'AUTOSAR';if(f.tool==='C-STAT')return 'C-STAT other';return f.tool||'Build and compiler'};
+const cat=f=>{if(f.category)return f.category;const r=f.rule||'';if(/^MISRA/i.test(r))return 'MISRA';if(/^CERT/i.test(r))return 'CERT';if(/^AUTOSAR/i.test(r))return 'AUTOSAR';if(f.tool==='C-STAT')return 'C-STAT other';return f.tool||'Build and compiler'};
 const sevOk=f=>(st.anf.cat==='all'||cat(f)===st.anf.cat)&&(st.show==='all'||!f.status||f.status==='new'||(st.show==='changed'&&f.status==='changed'))&&(st.anf.sev==='all'||(st.anf.sev==='error'?f.sev==='error':f.sev!=='note'));
 const hasStatus=()=>!!D.analysis&&D.analysis.findings.some(f=>f.status);
 const SHOW=()=>[['all','All findings'],['new','New in this '+prov().request],['changed','New and changed']];
@@ -24,13 +24,16 @@ function changedLines(fo,to){
 function commentOnFinding(fd,slot){
  const fo=D.files.find(x=>x.path===fd.path);
  const last=fo?(lines(contentAt(fo,fd.iter))[fd.line-1]||''):'';
- slot.replaceChildren(editor({value:'Static analysis'+(fd.rule?' ['+fd.rule+']':'')+': '+fd.msg+'\n\n',placeholder:'Comment',
+ const head='Static analysis'+(fd.rule?' ['+fd.rule+']':'')+': '+fd.msg;
+ const val=fd.suggestion?(head+'\n\nSuggestion: '+fd.suggestion+'\n'):(head+'\n\n');
+ slot.replaceChildren(editor({value:val,placeholder:'Comment',
   onAdd:text=>addDraft({kind:'new',path:fd.path,line:fd.line,endOffset:Math.max(2,last.length+1),iter:fd.iter,tid:fo&&fo.tid,text})}));
 }
 function findingBlock(fd,withGoto){
  const slot=el('div');
  return el('div',{class:'finding '+fd.sev,...(withGoto?{}:{id:'fd-'+fd.id})},
   sevBadge(fd.sev),fd.status?el('span',{class:'mut'},' ('+fd.status+') '):null,' ',fd.rule?el('code',{},fd.rule):null,' ',fd.msg,
+  fd.suggestion?el('div',{class:'mut'},'Suggestion: ',fd.suggestion):null,
   el('div',{class:'mut'},(fd.tool?fd.tool+' · ':'')+fd.src+' · '+(fd.local?'local check':'build '+fd.build)+' · '+itLabel(fd.iter)),
   withGoto&&fd.path?el('button',{onclick:()=>goToFinding(fd)},'Go to code'):null,
   fd.path&&fd.line?el('button',{onclick:()=>commentOnFinding(fd,slot)},'Comment'):null,slot);

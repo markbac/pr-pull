@@ -92,7 +92,7 @@ flowchart TB
 | `pr_pull/analysis_config.py` | Schema validation and 4-tier discovery for `.pr_pull.json` across `ado`, `gitlab`, and `github` sections. |
 | `pr_pull/analysis.py` | Collects CI builds/pipelines/workflows, parses findings (SARIF, cppcheck XML, GCC/IAR text, C-STAT diff report, GitLab Code Quality), maps file paths back to PR files, deduplicates, and prints `--analysis-info`. |
 | `pr_pull/cstdcheck.py` | Built-in, stdlib-only C coding standards checker (46 configurable rules), stdlib YAML subset parser for `.cstdcheck.yml`, `.pr_pull.json` `cstdcheck` support, and matching `.h` header fetcher for `non-static-function`. |
-| `pr_pull/insight.py` | Computes whitespace- and reflow-aware churn, approximate cyclomatic complexity, target-branch git history, built-in local static checks, and optional `cppcheck`/`flawfinder`/`lizard` findings. |
+| `pr_pull/insight.py` | Computes whitespace- and reflow-aware churn, approximate cyclomatic complexity, target-branch git history, built-in local C/Python/Markdown checks, and optional `ruff`/`mypy`/`pyright`/`ty`/`pymarkdownlnt`/`markdownlint-cli2`/`cppcheck`/`flawfinder`/`lizard` findings with CI deduplication. |
 | `pr_pull/report.py` | Converts threads to viewer-shaped views and renders `summary.md` using provider-specific terminology. |
 | `pr_pull/post.py` | Validates draft files (`drafts-<id>.json`), formats confirmation summaries, and posts comments/replies/status updates via `provider.post_session()`. |
 
