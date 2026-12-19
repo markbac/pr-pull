@@ -1,6 +1,7 @@
 """GitLab (gitlab.com) provider, REST v4 client and URL helpers."""
 import contextlib
 from datetime import datetime, timedelta, timezone
+import difflib
 import getpass
 import hashlib
 import json
@@ -178,9 +179,12 @@ class GitLabApi:
         if self.source == "saved":
             self._unsaved = tok
 
-    def _request_raw(self, url, *, missing_ok=False, max_bytes=None):
+    def _request_raw(self, url, *, missing_ok=False, max_bytes=None, extra_headers=None):
         try:
-            req = urllib.request.Request(url, headers=dict(self.headers))
+            hdrs_in = dict(self.headers)
+            if extra_headers:
+                hdrs_in.update(extra_headers)
+            req = urllib.request.Request(url, headers=hdrs_in)
             with self._opener.open(req, timeout=60 if max_bytes is None else 120) as r:
                 hdrs = r.headers
                 if max_bytes is None:
@@ -197,6 +201,8 @@ class GitLabApi:
                 raise AuthError from e
             if e.code == 404 and missing_ok:
                 return None, {}
+            if e.code == 416 and extra_headers and "Range" in extra_headers:
+                return b"", {}
             if max_bytes is not None:
                 raise PostError(f"HTTP {e.code} {e.reason}") from e
             sys.exit(f"HTTP {e.code} {e.reason} for {url}")
@@ -205,22 +211,25 @@ class GitLabApi:
                 raise PostError(f"could not reach server: {e.reason}") from e
             sys.exit(f"Could not reach server: {e.reason}")
 
-    def raw_with_headers(self, endpoint, /, *, missing_ok=False, max_bytes=None, **params):
+    def raw_with_headers(self, endpoint, /, *, missing_ok=False, max_bytes=None, extra_headers=None, **params):
         qs = urllib.parse.urlencode(params)
         url = f"{self.base}/{endpoint}" + (f"?{qs}" if qs else "")
         try:
-            body, hdrs = self._request_raw(url, missing_ok=missing_ok, max_bytes=max_bytes)
+            body, hdrs = self._request_raw(url, missing_ok=missing_ok, max_bytes=max_bytes,
+                                           extra_headers=extra_headers)
         except AuthError:
             self.reauth()
             try:
-                body, hdrs = self._request_raw(url, missing_ok=missing_ok, max_bytes=max_bytes)
+                body, hdrs = self._request_raw(url, missing_ok=missing_ok, max_bytes=max_bytes,
+                                               extra_headers=extra_headers)
             except AuthError:
                 sys.exit("The new GitLab token was also rejected (nothing was saved).")
         self._commit_token()
         return body, hdrs
 
-    def raw(self, endpoint, /, *, missing_ok=False, max_bytes=None, **params):
-        body, _ = self.raw_with_headers(endpoint, missing_ok=missing_ok, max_bytes=max_bytes, **params)
+    def raw(self, endpoint, /, *, missing_ok=False, max_bytes=None, extra_headers=None, **params):
+        body, _ = self.raw_with_headers(endpoint, missing_ok=missing_ok, max_bytes=max_bytes,
+                                        extra_headers=extra_headers, **params)
         return body
 
     def json(self, endpoint, /, *, missing_ok=False, **params):
@@ -614,6 +623,14 @@ class GitLabProvider(Provider):
                 end_line = draft.get("endLine")
                 diff_text = (entry.get("diff") if entry else "") or ""
                 is_new_file = bool(entry and entry.get("new_file"))
+                if not is_new_file and not diff_text:
+                    # Large or collapsed GitLab diff: rebuild unified diff locally so context lines map accurately.
+                    old_b = self.read_file(old_path, ver["base_sha"])
+                    new_b = self.read_file(rel, ver["head_sha"])
+                    if old_b is not None and new_b is not None and b"\0" not in old_b and b"\0" not in new_b:
+                        a = old_b.decode("utf-8", "replace").splitlines(keepends=True)
+                        b = new_b.decode("utf-8", "replace").splitlines(keepends=True)
+                        diff_text = "".join(difflib.unified_diff(a, b, old_path, rel))
                 s_kind, s_old, s_code = _diff_line_info(diff_text, line, new_file=is_new_file)
                 if end_line and end_line > line:
                     e_kind, e_old, e_code = _diff_line_info(diff_text, end_line, new_file=is_new_file)
@@ -668,7 +685,21 @@ class GitLabProvider(Provider):
 
     def _read_trace(self, job_id, jname):
         try:
-            return self.api.raw(f"jobs/{job_id}/trace", missing_ok=True, max_bytes=MAX_TRACE_BYTES)
+            body, hdrs = self.api.raw_with_headers(
+                f"jobs/{job_id}/trace",
+                missing_ok=True,
+                max_bytes=MAX_TRACE_BYTES,
+                extra_headers={"Range": f"bytes=-{MAX_TRACE_BYTES}"},
+            )
+            if body is None:
+                return None
+            # If the server returned a partial tail slice, drop the leading partial line.
+            cr = (hdrs.get("Content-Range") or "") if hasattr(hdrs, "get") else ""
+            if cr.startswith("bytes ") and not cr.startswith("bytes 0-"):
+                nl = body.find(b"\n")
+                if nl != -1:
+                    body = body[nl + 1:]
+            return body
         except PostError as e:
             print(f"  job {jname} log skipped ({e})", file=sys.stderr)
             return None
@@ -759,9 +790,9 @@ class GitLabProvider(Provider):
                 steps.append({
                     "name": jname,
                     "kind": f"{stage}, {status or 'ok'}",
-                    "issues": 0,
+                    "issues": None,
                     "located": 0,
-                    "note": "passing job log not fetched by default; set jobs in .pr_pull.json to read",
+                    "note": "passing job log not fetched by default (set jobs in .pr_pull.json to read)",
                 })
             art_file = job.get("artifacts_file")
             arts = job.get("artifacts") or []
@@ -780,7 +811,7 @@ class GitLabProvider(Provider):
                         "kind": ", ".join(report_types) + " report",
                         "report_only": True,
                     })
-        return {"steps": steps, "artifacts": artifacts}
+        return {"steps_heading": "Jobs", "steps": steps, "artifacts": artifacts}
 
     def file_history(self, paths, branch, days=90, cap=40):
         since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT00:00:00Z")

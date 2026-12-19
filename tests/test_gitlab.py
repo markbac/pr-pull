@@ -111,11 +111,15 @@ class GitLabPullAndAnalysis(unittest.TestCase):
         self.assertEqual(mapped, {"/a.c", "/n.py"})
         self.assertEqual([b["iter"] for b in a["builds"]], [2, 1])
 
-        # --analysis-info also reports the report-only job clearly.
+        # --analysis-info uses the 'Jobs:' heading and reports report-only jobs cleanly.
         buf = io.StringIO()
         with isolated_settings(), contextlib.redirect_stdout(buf):
             analysis.info(self.prov, self.bundle["pr"], self.mr_iid, self.bundle["iterations"])
-        self.assertIn("[report only; add to artifacts:paths to download]", buf.getvalue())
+        info_out = buf.getvalue()
+        self.assertIn("  Jobs:", info_out)
+        self.assertNotIn("Steps with warnings or errors:", info_out)
+        self.assertIn("package [deploy, success]: passing job log not fetched by default", info_out)
+        self.assertIn("[report only; add to artifacts:paths to download]", info_out)
 
     def test_token_is_never_sent_to_redirected_artifact_host(self):
         self.assertGreaterEqual(len(self.mock.artifact_requests), 1)
@@ -183,22 +187,50 @@ class GitLabEdgeCasesAndSecurity(unittest.TestCase):
         finally:
             mock.stop()
 
-    def test_oversized_job_trace_is_skipped_cleanly(self):
+    def test_oversized_job_trace_reads_tail_via_range_and_skips_when_unsupported(self):
         mock = MockGitLab().start()
         try:
-            mock.traces[9001] = b"x" * 2048
+            # 1. With Range support, reads the tail where the compiler error lives.
+            mock.traces[9001] = (b"noise line\n" * 100) + b"a.c:3:1: error: tail failure [Etail]\n"
             prov, mr_iid = make_gitlab_provider(mock)
             pr = prov.get_pr(mr_iid)
             iterations = prov.list_iterations(mr_iid)
             entries = prov.list_changes(mr_iid, iterations[-1]["id"])
-            err = io.StringIO()
             with isolated_settings(), tempfile.TemporaryDirectory() as tmp, \
-                    um.patch.object(GL, "MAX_TRACE_BYTES", 512), \
-                    contextlib.redirect_stderr(err):
+                    um.patch.object(GL, "MAX_TRACE_BYTES", 256):
                 res = analysis.collect(prov, pr, mr_iid, iterations, entries,
                                        analysis.make_analysis_opts(), Path(tmp))
+            self.assertTrue(any(f["rule"] == "Etail" for f in res["findings"]))
+
+            # 2. If server ignores Range and streams more than MAX_TRACE_BYTES, skips cleanly.
+            mock.support_range = False
+            err = io.StringIO()
+            with isolated_settings(), tempfile.TemporaryDirectory() as tmp, \
+                    um.patch.object(GL, "MAX_TRACE_BYTES", 256), \
+                    contextlib.redirect_stderr(err):
+                res2 = analysis.collect(prov, pr, mr_iid, iterations, entries,
+                                        analysis.make_analysis_opts(), Path(tmp))
             self.assertIn("log skipped", err.getvalue())
-            self.assertIsNotNone(res)
+            self.assertIsNotNone(res2)
+        finally:
+            mock.stop()
+
+    def test_collapsed_empty_diff_falls_back_to_local_diff_for_context_lines(self):
+        mock = MockGitLab().start()
+        try:
+            mock.files[(SHA["base"], "big.c")] = b"line1\nline2\nline3\n"
+            mock.files[(SHA["c2"], "big.c")] = b"line1\nadded\nline2\nline3\n"
+            mock.version_diffs[20].append({
+                "old_path": "big.c", "new_path": "big.c",
+                "new_file": False, "deleted_file": False, "renamed_file": False,
+                "diff": "",  # collapsed / too large in GitLab API
+            })
+            prov, mr_iid = make_gitlab_provider(mock)
+            prov.list_iterations(mr_iid)
+            # Line 4 ("line3") is an unchanged context line -> old_line must be 3.
+            prov.post_comment(mr_iid, {"kind": "new", "path": "/big.c", "line": 4, "iter": 2, "text": "ctx on big"})
+            pos = mock.log[-1][2]["position"]
+            self.assertEqual((pos["old_line"], pos["new_line"]), (3, 4))
         finally:
             mock.stop()
 

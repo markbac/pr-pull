@@ -188,6 +188,7 @@ class MockGitLab:
         self.log = []
         self.compare_queries = []
         self.trace_requests = []
+        self.support_range = True
         self.artifact_requests = []  # headers received by the redirected artifact host
         mock = self
 
@@ -293,7 +294,18 @@ class MockGitLab:
                     jid = int(m.group(1))
                     mock.trace_requests.append(jid)
                     data = mock.traces.get(jid)
-                    return self.reply(404) if data is None else self.reply(body=data, ctype="text/plain")
+                    if data is None:
+                        return self.reply(404)
+                    rng = self.headers.get("Range") or ""
+                    rm = re.match(r"bytes=-(\d+)$", rng)
+                    if mock.support_range and rm and len(data) > int(rm.group(1)):
+                        n = int(rm.group(1))
+                        start = len(data) - n
+                        return self.reply(
+                            206, data[start:], ctype="text/plain",
+                            extra_headers={"Content-Range": f"bytes {start}-{len(data) - 1}/{len(data)}"},
+                        )
+                    return self.reply(body=data, ctype="text/plain")
                 m = re.match(r"jobs/(\d+)/artifacts$", ep)
                 if m:
                     jid = int(m.group(1))
@@ -328,6 +340,13 @@ class MockGitLab:
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
                 mock.log.append((self.command, ep, body))
                 if self.command == "POST" and ep == "merge_requests/5/discussions":
+                    pos = body.get("position") or {}
+                    lr = pos.get("line_range") or {}
+                    for end_key in ("start", "end"):
+                        if end_key in lr:
+                            lc = (lr[end_key] or {}).get("line_code") or ""
+                            if not re.fullmatch(r"[0-9a-f]{40}_\d+_\d+", lc):
+                                return self.reply(400, {"message": f"invalid line_code: {lc}"})
                     new_id = f"disc-{len(mock.discussions) + 1}"
                     note = {
                         "id": 500 + len(mock.discussions),

@@ -108,7 +108,7 @@ To control which pipelines, steps and artifacts are read, add a `.pr_pull.json` 
 
 `--analysis-step REGEX` and `--analysis-artifact REGEX` still work and override the corresponding settings from the file. Run `--analysis-info` to see the active config, where it was loaded from, and which pipelines and artifacts on the PR match.
 
-On GitLab, job logs are capped at 4 MB and only failed/warning jobs have their logs downloaded by default (set `"jobs"` in `.pr_pull.json` or pass `--analysis-step` to read passing job logs). Standard `artifacts:reports:codequality` reports are not exposed on GitLab's archive API, so list the report file under `artifacts:paths` in `.gitlab-ci.yml` as well if you want `pr_pull` to download it.
+On GitLab, job logs read at most the last 4 MB (via HTTP `Range`) and only failed/warning jobs have their logs downloaded by default (set `"jobs"` in `.pr_pull.json` or pass `--analysis-step` to read passing job logs). Standard `artifacts:reports:codequality` reports are not exposed on GitLab's archive API, so list the report file under `artifacts:paths` in `.gitlab-ci.yml` as well if you want `pr_pull` to download it.
 
 Example `.pr_pull.json`:
 

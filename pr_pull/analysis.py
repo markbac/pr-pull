@@ -303,10 +303,8 @@ def make_analysis_opts(*, config_path=None, step=None, artifact=None, settings_d
 
 def _base_ref(pr, iterations):
     if iterations:
-        base = iterations[0].get("base_commit") or ""
-        if base:
-            return base
-    return (pr or {}).get("target") or ""
+        return iterations[0].get("base_commit") or ""
+    return ""
 
 
 def resolve_config(opts, provider, pr=None, iterations=None):
@@ -411,11 +409,15 @@ def info(provider, pr, pr_id, iterations, opts=None):
         print(f"\nBuild {b['id']} {b['number']} ({b['pipeline'] or '?'}): {b['result']}, "
               f"iteration {b['iter']}{skipped}")
         details = provider.build_info(b)
-        print("  Steps with warnings or errors:")
+        heading = details.get("steps_heading") or "Steps with warnings or errors"
+        print(f"  {heading}:")
         for step in details["steps"]:
-            extra = f" ({step['note']})" if step.get("note") else ""
-            print(f"    {step['name']} [{step['kind']}]: {step['issues']} issue(s), "
-                  f"{step['located']} with a file and line{extra}")
+            if step.get("issues") is None and step.get("note"):
+                print(f"    {step['name']} [{step['kind']}]: {step['note']}")
+            else:
+                extra = f" ({step['note']})" if step.get("note") else ""
+                print(f"    {step['name']} [{step['kind']}]: {step['issues']} issue(s), "
+                      f"{step['located']} with a file and line{extra}")
         if not details["steps"]:
             print("    none")
         print("  Artifacts:")
