@@ -1,0 +1,939 @@
+"""GitHub (github.com) provider, REST + GraphQL client and URL helpers."""
+import base64
+import contextlib
+from datetime import datetime, timedelta, timezone
+import getpass
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from .. import analysis as _analysis
+from ..analysis_config import matching_artifact_rules, matches_step
+from ..config import load_pat, obtain_pat, save_pat
+from ..progress import track
+from .base import (
+    AuthError,
+    PostError,
+    Provider,
+    build as make_build,
+    changed_file as make_changed_file,
+    comment as make_comment,
+    file_history as make_file_history,
+    iteration as make_iteration,
+    pull_request as make_pr,
+    reviewer as make_reviewer,
+    thread as make_thread,
+)
+
+STATUSES = frozenset({"resolved", "unresolved"})
+
+_REVIEW_STATES = {
+    "APPROVED": "approved",
+    "CHANGES_REQUESTED": "changes requested",
+    "COMMENTED": "commented",
+    "DISMISSED": "dismissed",
+}
+
+_FILE_STATUS = {
+    "added": "add",
+    "removed": "delete",
+    "renamed": "rename",
+    "modified": "edit",
+    "changed": "edit",
+    "copied": "add",
+}
+
+_ANNOTATION_SEV = {
+    "failure": "error",
+    "warning": "warning",
+    "notice": "note",
+}
+
+_PR_PATH_RE = re.compile(r"^/([^/]+)/([^/]+)/pull/(\d+)(?:/|$)")
+_LINK_NEXT_RE = re.compile(r'<([^>]+)>;\s*rel="next"')
+
+_THREADS_QUERY = """
+query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100, after: $cursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id
+          isResolved
+          isOutdated
+          comments(first: 1) {
+            nodes { databaseId }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+
+_RESOLVE_MUTATION = """
+mutation($id: ID!) {
+  resolveReviewThread(input: {threadId: $id}) {
+    thread { id isResolved }
+  }
+}
+"""
+
+_UNRESOLVE_MUTATION = """
+mutation($id: ID!) {
+  unresolveReviewThread(input: {threadId: $id}) {
+    thread { id isResolved }
+  }
+}
+"""
+
+
+def is_github_url(url):
+    """Return True if `url` points at github.com or uses a GitHub pull request path."""
+    if not url or "://" not in url:
+        return False
+    u = urllib.parse.urlparse(url)
+    host = (u.hostname or "").lower()
+    return host == "github.com" or bool(_PR_PATH_RE.match(u.path))
+
+
+def normalize_repo_url(url):
+    """Trim a GitHub repository or PR URL back to https://github.com/<owner>/<repo>."""
+    u = urllib.parse.urlparse(url)
+    parts = [p for p in u.path.split("/") if p]
+    if len(parts) < 2:
+        sys.exit("That does not look like a GitHub repo URL (expected https://github.com/<owner>/<repo>).")
+    owner, repo = parts[0], parts[1]
+    if repo.endswith(".git"):
+        repo = repo[:-4]
+    return f"{u.scheme}://{u.netloc}/{owner}/{repo}"
+
+
+def parse_target(arg, default_repo=None):
+    """Return (origin, owner, repo, pr_number) from a GitHub PR URL or bare number."""
+    if arg.isdigit():
+        if not default_repo:
+            sys.exit("A bare PR number needs a saved repo. Use a full PR URL, or save one with\n"
+                     "  --add-repo NAME <repo or PR URL>")
+        arg = f"{default_repo.rstrip('/')}/pull/{arg}"
+    u = urllib.parse.urlparse(arg)
+    m = _PR_PATH_RE.match(u.path)
+    if not m:
+        sys.exit("Could not parse that as a GitHub pull request URL or number.")
+    owner = urllib.parse.unquote(m.group(1))
+    repo = urllib.parse.unquote(m.group(2))
+    pr_num = int(m.group(3))
+    return f"{u.scheme}://{u.netloc}", owner, repo, pr_num
+
+
+def _gh_token(host="github.com"):
+    """Try reading a token from `gh auth token` if `gh` is installed. Returns token or None."""
+    exe = shutil.which("gh")
+    if not exe:
+        return None
+    try:
+        r = subprocess.run([exe, "auth", "token", "--hostname", host],
+                           capture_output=True, text=True, timeout=5, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode == 0:
+        tok = (r.stdout or "").strip()
+        if tok and "\n" not in tok:
+            return tok
+    return None
+
+
+def _obtain_github_token(host, force_new=False):
+    """Token from GITHUB_TOKEN, gh CLI, saved copy, or prompt. Returns (token, source)."""
+    if force_new:
+        return obtain_pat(host, "GITHUB_TOKEN", f"GitHub token for {host}", True)
+    if os.environ.get("GITHUB_TOKEN"):
+        return os.environ["GITHUB_TOKEN"], "environment"
+    cli_tok = _gh_token(host)
+    if cli_tok:
+        return cli_tok, "cli"
+    return obtain_pat(host, "GITHUB_TOKEN", f"GitHub token for {host}", False)
+
+
+class _StripAuthRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Strip Authorization header whenever redirected to a different host (e.g. artifact storage)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is None:
+            return None
+        orig_host = urllib.parse.urlparse(req.full_url).netloc
+        dest_host = urllib.parse.urlparse(new_req.full_url).netloc
+        if orig_host != dest_host:
+            for h in list(new_req.headers):
+                if h.lower() == "authorization":
+                    del new_req.headers[h]
+            for h in list(new_req.unredirected_hdrs):
+                if h.lower() == "authorization":
+                    del new_req.unredirected_hdrs[h]
+        return new_req
+
+
+class GitHubApi:
+    """Low-level GitHub REST + GraphQL client (urllib only, with safe cross-host redirects)."""
+
+    def __init__(self, origin, owner, repo, token, host, source="environment", env_var="GITHUB_TOKEN"):
+        self.origin = origin.rstrip("/")
+        self.owner = owner
+        self.repo = repo
+        u = urllib.parse.urlparse(self.origin)
+        if (u.hostname or "").lower() == "github.com":
+            self.api_root = "https://api.github.com"
+        else:
+            self.api_root = self.origin
+        q = urllib.parse.quote
+        self.base = f"{self.api_root}/repos/{q(owner, safe='')}/{q(repo, safe='')}"
+        self.graphql_url = f"{self.api_root}/graphql"
+        self.host = host
+        self.source = source  # "environment", "cli", "saved", "prompt" or "web"
+        self.env_var = env_var
+        self._opener = urllib.request.build_opener(_StripAuthRedirectHandler())
+        self.set_token(token)
+
+    def set_token(self, token):
+        self.token = token
+        self.headers = {
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "pr_pull",
+        }
+        if token:
+            self.headers["Authorization"] = f"Bearer {token}"
+
+    soft_auth = False
+    _unsaved = None
+
+    def _commit_token(self):
+        if self._unsaved:
+            save_pat(self.host, self._unsaved)
+            self._unsaved = None
+
+    def reauth(self):
+        if self.soft_auth:
+            sys.exit("the server refused the token for this request")
+        if self.source == "web":
+            raise PostError("The token was rejected by the server (invalid or expired).")
+        if self.source == "environment":
+            sys.exit(f"The token in {self.env_var} was rejected (invalid or expired). Update or unset it.")
+        if self.source == "cli":
+            sys.exit("The token from gh was rejected (invalid or expired). Run `gh auth login`.")
+        if not sys.stdin.isatty():
+            sys.exit("Token rejected (invalid or expired). Run with --set-pat to replace it.")
+        print("The GitHub token was rejected by the server (expired or revoked).")
+        tok = getpass.getpass("New GitHub token: ").strip()
+        if not tok:
+            sys.exit("No token entered. The saved token was left unchanged.")
+        self.set_token(tok)
+        if self.source == "saved":
+            self._unsaved = tok
+
+    def _request_raw(self, url, *, missing_ok=False, max_bytes=None, extra_headers=None):
+        hdrs_in = dict(self.headers)
+        if extra_headers:
+            hdrs_in.update(extra_headers)
+        try:
+            req = urllib.request.Request(url, headers=hdrs_in)
+            with self._opener.open(req, timeout=60 if max_bytes is None else 120) as r:
+                hdrs = r.headers
+                if max_bytes is None:
+                    return r.read(), hdrs
+                chunks, total = [], 0
+                while chunk := r.read(1 << 20):
+                    total += len(chunk)
+                    if total > max_bytes:
+                        raise PostError(f"download is over {max_bytes >> 20} MB, skipped")
+                    chunks.append(chunk)
+                return b"".join(chunks), hdrs
+        except urllib.error.HTTPError as e:
+            if e.code == 401:
+                raise AuthError from e
+            if e.code == 404 and missing_ok:
+                return None, {}
+            if max_bytes is not None:
+                raise PostError(f"HTTP {e.code} {e.reason}") from e
+            sys.exit(f"HTTP {e.code} {e.reason} for {url}")
+        except urllib.error.URLError as e:
+            if max_bytes is not None:
+                raise PostError(f"could not reach server: {e.reason}") from e
+            sys.exit(f"Could not reach server: {e.reason}")
+
+    def _get_url(self, url, *, missing_ok=False, max_bytes=None, extra_headers=None):
+        try:
+            body, hdrs = self._request_raw(url, missing_ok=missing_ok, max_bytes=max_bytes,
+                                           extra_headers=extra_headers)
+        except AuthError:
+            self.reauth()
+            try:
+                body, hdrs = self._request_raw(url, missing_ok=missing_ok, max_bytes=max_bytes,
+                                               extra_headers=extra_headers)
+            except AuthError:
+                sys.exit("The new GitHub token was also rejected (nothing was saved).")
+        self._commit_token()
+        return body, hdrs
+
+    def raw_with_headers(self, endpoint, /, *, missing_ok=False, max_bytes=None, extra_headers=None, **params):
+        qs = urllib.parse.urlencode(params)
+        url = f"{self.base}/{endpoint}" + (f"?{qs}" if qs else "")
+        return self._get_url(url, missing_ok=missing_ok, max_bytes=max_bytes, extra_headers=extra_headers)
+
+    def raw(self, endpoint, /, *, missing_ok=False, max_bytes=None, extra_headers=None, **params):
+        body, _ = self.raw_with_headers(endpoint, missing_ok=missing_ok, max_bytes=max_bytes,
+                                        extra_headers=extra_headers, **params)
+        return body
+
+    def fetch_url(self, url, max_bytes):
+        """GET an absolute URL on this API host, stripping auth if redirected elsewhere."""
+        if urllib.parse.urlparse(url).netloc != urllib.parse.urlparse(self.api_root).netloc:
+            raise PostError("Refusing to send the token to a different host.")
+        body, _ = self._get_url(url, max_bytes=max_bytes)
+        return body
+
+    def json(self, endpoint, /, *, missing_ok=False, **params):
+        body = self.raw(endpoint, missing_ok=missing_ok, **params)
+        if body is None:
+            return None
+        try:
+            return json.loads(body)
+        except ValueError:
+            sys.exit("Response was not JSON. Check the GitHub URL.")
+
+    def paginate(self, endpoint, /, *, items_key=None, max_items=None, **params):
+        qs = urllib.parse.urlencode({**params, "per_page": 100})
+        url = f"{self.base}/{endpoint}?{qs}"
+        out = []
+        api_host = urllib.parse.urlparse(self.api_root).netloc
+        while url:
+            body, hdrs = self._get_url(url)
+            if body is None:
+                return out
+            try:
+                data = json.loads(body)
+            except ValueError:
+                sys.exit("Response was not JSON. Check the GitHub URL.")
+            chunk = data.get(items_key, []) if (items_key and isinstance(data, dict)) else data
+            if not isinstance(chunk, list):
+                return out
+            out.extend(chunk)
+            if max_items is not None and len(out) >= max_items:
+                return out[:max_items]
+            link = (hdrs.get("Link") or "") if hasattr(hdrs, "get") else ""
+            m = _LINK_NEXT_RE.search(link)
+            if not m:
+                return out
+            nxt = m.group(1)
+            if urllib.parse.urlparse(nxt).netloc != api_host:
+                return out
+            url = nxt
+        return out
+
+    def send(self, method, endpoint, body):
+        url = f"{self.base}/{endpoint}"
+        return self._send_url(method, url, body)
+
+    def graphql(self, query, variables):
+        resp = self._send_url("POST", self.graphql_url, {"query": query, "variables": variables})
+        if resp.get("errors"):
+            msgs = "; ".join(e.get("message", str(e)) for e in resp["errors"])
+            raise PostError(f"GitHub GraphQL error: {msgs}")
+        return resp.get("data") or {}
+
+    def _send_url(self, method, url, body):
+        for attempt in (1, 2):
+            req = urllib.request.Request(
+                url, data=json.dumps(body).encode(), method=method,
+                headers={**self.headers, "Content-Type": "application/json"})
+            try:
+                with self._opener.open(req, timeout=60) as r:
+                    return json.loads(r.read() or b"{}")
+            except urllib.error.HTTPError as e:
+                if e.code == 401:
+                    if attempt == 2:
+                        sys.exit("The new GitHub token was also rejected.")
+                    self.reauth()
+                    continue
+                detail = e.read().decode("utf-8", "replace")[:300]
+                raise PostError(f"HTTP {e.code} {e.reason}: {detail}") from e
+            except urllib.error.URLError as e:
+                raise PostError(f"Could not reach server: {e.reason}") from e
+
+
+# ---- GitHub JSON -> common model adapters ----
+
+def _login(u):
+    if not isinstance(u, dict):
+        return ""
+    return u.get("login") or u.get("name") or ""
+
+
+def _adapt_pr(raw, reviews=None):
+    # Keep the latest decisive review state per user (approved / changes requested beats earlier commented).
+    state_by_user = {}
+    order = []
+    for rev in reviews or []:
+        who = _login(rev.get("user"))
+        st = (rev.get("state") or "").upper()
+        if not who or st == "PENDING":
+            continue
+        if who not in state_by_user:
+            order.append(who)
+        if st in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED") or who not in state_by_user:
+            state_by_user[who] = _REVIEW_STATES.get(st, st.lower())
+    reviewers = [make_reviewer(name=who, vote=state_by_user[who], required=False) for who in order]
+    for req in raw.get("requested_reviewers") or []:
+        who = _login(req)
+        if who and who not in state_by_user:
+            state_by_user[who] = "no vote"
+            reviewers.append(make_reviewer(name=who, vote="no vote", required=False))
+
+    status = "merged" if raw.get("merged") else (raw.get("state") or "unknown")
+    if status == "open" and raw.get("draft"):
+        status = "draft"
+    return make_pr(
+        id=raw["number"],
+        title=raw.get("title", ""),
+        status=status,
+        author=_login(raw.get("user")),
+        created=raw.get("created_at", ""),
+        source=(raw.get("head") or {}).get("ref", ""),
+        target=(raw.get("base") or {}).get("ref", ""),
+        merge_status=raw.get("mergeable_state") or ("mergeable" if raw.get("mergeable") else "unknown"),
+        description=raw.get("body") or "",
+        head_commit=(raw.get("head") or {}).get("sha", ""),
+        reviewers=reviewers,
+    )
+
+
+def _adapt_file(f):
+    path = "/" + (f.get("filename") or "").lstrip("/")
+    change = _FILE_STATUS.get(f.get("status", "modified"), "edit")
+    prev = f.get("previous_filename")
+    orig = ("/" + prev.lstrip("/")) if prev else None
+    return make_changed_file(path=path, change=change, original_path=orig, tracking_id=None)
+
+
+def _build_threads(review_comments, issue_comments, gql_by_root, commit_to_iter, latest_iter):
+    # Group pull request review comments into threads using in_reply_to_id.
+    grouped = {}
+    order = []
+    for c in review_comments:
+        root_id = c.get("in_reply_to_id") or c["id"]
+        if root_id not in grouped:
+            grouped[root_id] = []
+            order.append(root_id)
+        grouped[root_id].append(c)
+
+    threads = []
+    for root_id in order:
+        items = sorted(grouped[root_id], key=lambda x: (x.get("created_at", ""), x.get("id", 0)))
+        first = items[0]
+        comments = [
+            make_comment(
+                id=c["id"],
+                author=_login(c.get("user")),
+                created=c.get("created_at", ""),
+                text=c.get("body") or "",
+            )
+            for c in items if c.get("body")
+        ]
+        raw_path = first.get("path") or ""
+        path = ("/" + raw_path.lstrip("/")) if raw_path else "(general)"
+        end_line = first.get("line") if first.get("line") is not None else first.get("original_line")
+        start_line = first.get("start_line") if first.get("start_line") is not None else first.get("original_start_line")
+        line = start_line if start_line is not None else end_line
+        raw_side = (first.get("side") or "").upper()
+        side = "left" if raw_side == "LEFT" else ("right" if raw_side == "RIGHT" or line is not None else None)
+        commit_sha = first.get("original_commit_id") or first.get("commit_id") or ""
+        it_id = commit_to_iter.get(commit_sha, latest_iter)
+        gql = gql_by_root.get(root_id) or {}
+        status = "resolved" if gql.get("resolved") else "unresolved"
+        threads.append(make_thread(
+            id=root_id,
+            status=status,
+            path=path,
+            line=line,
+            end_line=end_line,
+            side=side,
+            iter=it_id,
+            comments=comments,
+            root_comment_id=root_id,
+            root_author=_login(first.get("user")),
+        ))
+
+    # General PR conversation comments (issues/{n}/comments).
+    for ic in issue_comments:
+        body = ic.get("body") or ""
+        if not body:
+            continue
+        tid = f"issue-{ic['id']}"
+        threads.append(make_thread(
+            id=tid,
+            status="unresolved",
+            path="(general)",
+            line=None,
+            end_line=None,
+            side=None,
+            iter=latest_iter,
+            comments=[make_comment(
+                id=ic["id"],
+                author=_login(ic.get("user")),
+                created=ic.get("created_at", ""),
+                text=body,
+            )],
+            root_comment_id=ic["id"],
+            root_author=_login(ic.get("user")),
+        ))
+    return threads
+
+
+class GitHubProvider(Provider):
+    """GitHub (github.com) implementation of the common Provider interface."""
+
+    name = "github"
+    valid_statuses = STATUSES
+    supports_tracking_id = False
+    string_thread_ids = True
+
+    def __init__(self, api, repo_label=None):
+        self.api = api
+        self.repo_label = repo_label if repo_label is not None else f"{api.owner}/{api.repo}"
+        self._raw_pr = None
+        self._raw_threads = None
+        self._base_sha = ""
+        self._head_sha = ""
+        self._merge_base = ""
+        self._commits = {}         # iter_id -> commit_sha
+        self._commit_to_iter = {}  # commit_sha -> iter_id
+        self._gql_threads = {}     # root_comment_id -> {node_id, resolved, outdated}
+        self._build_meta = {}      # build_id -> {"kind": "workflow"|"checks", ...}
+
+    @classmethod
+    def open(cls, target, base_repo=None, *, api_version=None, force_new_pat=False, write=False):
+        origin, owner, repo, pr_num = parse_target(target, base_repo)
+        host = urllib.parse.urlparse(origin).netloc
+        token, source = _obtain_github_token(host, force_new=force_new_pat)
+        api = GitHubApi(origin, owner, repo, token, host, source=source)
+        return cls(api, f"{owner}/{repo}"), pr_num
+
+    @classmethod
+    def target_info(cls, target, base_repo=None):
+        _, owner, repo, pr_num = parse_target(target, base_repo)
+        return pr_num, f"{owner}/{repo}"
+
+    @classmethod
+    def set_pat_for_repo(cls, base_repo, *, write=False):
+        host = urllib.parse.urlparse(base_repo).netloc
+        obtain_pat(host, "GITHUB_TOKEN", f"GitHub token for {host}", True)
+
+    def get_pr(self, pr_id):
+        raw = self.api.json(f"pulls/{pr_id}")
+        self._raw_pr = raw
+        self._base_sha = (raw.get("base") or {}).get("sha") or ""
+        self._head_sha = (raw.get("head") or {}).get("sha") or ""
+        reviews = []
+        try:
+            with self.soft_auth():
+                reviews = self.api.paginate(f"pulls/{pr_id}/reviews")
+        except SystemExit:
+            reviews = []
+        return _adapt_pr(raw, reviews)
+
+    def _resolve_merge_base(self, pr_id):
+        if self._merge_base:
+            return self._merge_base
+        if not (self._base_sha and self._head_sha):
+            self.get_pr(pr_id)
+        if self._base_sha and self._head_sha:
+            comp = self.api.json(f"compare/{self._base_sha}...{self._head_sha}", missing_ok=True)
+            if isinstance(comp, dict):
+                mb = (comp.get("merge_base_commit") or {}).get("sha")
+                if mb:
+                    self._merge_base = mb
+                    return mb
+        self._merge_base = self._base_sha
+        return self._merge_base
+
+    def list_iterations(self, pr_id):
+        merge_base = self._resolve_merge_base(pr_id)
+        raw_commits = self.api.paginate(f"pulls/{pr_id}/commits")
+        self._commits = {}
+        self._commit_to_iter = {}
+        out = []
+        for idx, c in enumerate(raw_commits, start=1):
+            sha = c["sha"]
+            info = c.get("commit") or {}
+            author = info.get("committer") or info.get("author") or {}
+            msg = (info.get("message") or "").splitlines()[0] if info.get("message") else ""
+            self._commits[idx] = sha
+            self._commit_to_iter[sha] = idx
+            out.append(make_iteration(
+                id=idx,
+                created=author.get("date", ""),
+                description=msg,
+                base_commit=merge_base,
+                commit=sha,
+            ))
+        return out
+
+    def _ensure_commits(self, pr_id):
+        if not self._commits:
+            self.list_iterations(pr_id)
+
+    def list_changes(self, pr_id, iteration_id, compare_to=None, *, warn_skipped=False):
+        self._ensure_commits(pr_id)
+        cur = self._commits.get(iteration_id)
+        if not cur:
+            return []
+        if compare_to is None:
+            base = self._resolve_merge_base(pr_id)
+        else:
+            base = self._commits.get(compare_to)
+        if not base or base == cur:
+            return []
+        comp = self.api.json(f"compare/{base}..{cur}")
+        files = comp.get("files") or [] if isinstance(comp, dict) else []
+        return [_adapt_file(f) for f in files if f.get("filename")]
+
+    def read_file(self, path, commit):
+        rel = path.lstrip("/")
+        if not rel or not commit:
+            return None
+        encoded = "/".join(urllib.parse.quote(seg, safe="") for seg in rel.split("/"))
+        body = self.api.raw(
+            f"contents/{encoded}",
+            missing_ok=True,
+            extra_headers={"Accept": "application/vnd.github.raw+json"},
+            ref=commit,
+        )
+        if body is None:
+            return None
+        # Fallback if a server returned JSON with base64 content despite the raw Accept header.
+        if body.startswith(b"{"):
+            try:
+                doc = json.loads(body)
+                if isinstance(doc, dict) and doc.get("encoding") == "base64" and "content" in doc:
+                    return base64.b64decode(doc["content"])
+            except ValueError:
+                pass
+        return body
+
+    def _fetch_gql_threads(self, pr_id):
+        mapping = {}
+        cursor = None
+        while True:
+            try:
+                data = self.api.graphql(_THREADS_QUERY, {
+                    "owner": self.api.owner, "repo": self.api.repo,
+                    "number": pr_id, "cursor": cursor,
+                })
+            except (PostError, SystemExit):
+                return mapping
+            rt = (((data.get("repository") or {}).get("pullRequest") or {}).get("reviewThreads")) or {}
+            for node in rt.get("nodes") or []:
+                cnodes = ((node.get("comments") or {}).get("nodes")) or []
+                if cnodes and cnodes[0].get("databaseId") is not None:
+                    mapping[cnodes[0]["databaseId"]] = {
+                        "node_id": node["id"],
+                        "resolved": bool(node.get("isResolved")),
+                        "outdated": bool(node.get("isOutdated")),
+                    }
+            pi = rt.get("pageInfo") or {}
+            if not pi.get("hasNextPage") or not pi.get("endCursor"):
+                break
+            cursor = pi["endCursor"]
+        return mapping
+
+    def list_threads(self, pr_id, latest_iter=0):
+        review_comments = self.api.paginate(f"pulls/{pr_id}/comments")
+        issue_comments = self.api.paginate(f"issues/{pr_id}/comments")
+        self._raw_threads = {"review_comments": review_comments, "issue_comments": issue_comments}
+        self._gql_threads = self._fetch_gql_threads(pr_id)
+        return _build_threads(review_comments, issue_comments, self._gql_threads,
+                              self._commit_to_iter, latest_iter)
+
+    def raw_pr(self, pr):
+        return self._raw_pr if self._raw_pr is not None else pr
+
+    def raw_threads(self, threads):
+        return self._raw_threads if self._raw_threads is not None else threads
+
+    def post_comment(self, pr_id, draft):
+        if not draft.get("path"):
+            self.api.send("POST", f"issues/{pr_id}/comments", {"body": draft["text"]})
+            return
+        it_id = draft.get("iter")
+        sha = self._commits.get(it_id)
+        if not sha:
+            self.list_iterations(pr_id)
+            sha = self._commits.get(it_id)
+        if not sha and self._commits:
+            sha = self._commits[max(self._commits)]
+        if not sha:
+            raise PostError("Cannot determine commit SHA for review comment.")
+        rel = draft["path"].lstrip("/")
+        body = {"body": draft["text"], "commit_id": sha, "path": rel}
+        line = draft.get("line")
+        end_line = draft.get("endLine")
+        if line:
+            body["side"] = "RIGHT"
+            if end_line and end_line > line:
+                body["start_line"] = line
+                body["start_side"] = "RIGHT"
+                body["line"] = end_line
+            else:
+                body["line"] = line
+        else:
+            body["subject_type"] = "file"
+        self.api.send("POST", f"pulls/{pr_id}/comments", body)
+
+    def post_reply(self, pr_id, thread_obj, text):
+        tid = thread_obj["id"]
+        if isinstance(tid, str) and tid.startswith("issue-"):
+            self.api.send("POST", f"issues/{pr_id}/comments", {"body": text})
+            return
+        root = thread_obj.get("root_comment_id") or tid
+        self.api.send("POST", f"pulls/{pr_id}/comments/{root}/replies", {"body": text})
+
+    def set_thread_status(self, pr_id, thread_id, status):
+        if isinstance(thread_id, str) and thread_id.startswith("issue-"):
+            raise PostError("General PR comments cannot be resolved or unresolved on GitHub.")
+        gql = self._gql_threads.get(thread_id)
+        if not gql:
+            self._gql_threads = self._fetch_gql_threads(pr_id)
+            gql = self._gql_threads.get(thread_id)
+        if not gql or not gql.get("node_id"):
+            raise PostError(f"Could not find GraphQL review thread id for thread {thread_id}.")
+        mutation = _RESOLVE_MUTATION if status == "resolved" else _UNRESOLVE_MUTATION
+        self.api.graphql(mutation, {"id": gql["node_id"]})
+
+    def list_builds(self, pr_id, pr, iterations, limit=20):
+        self._build_meta = {}
+        commit_to_iter = {it["commit"]: it["id"] for it in iterations if it.get("commit")}
+        found, seen = [], set()
+
+        # 1. Actions workflow runs matching commits in this PR.
+        runs = self.api.paginate("actions/runs", items_key="workflow_runs", max_items=100, event="pull_request")
+        for run in runs:
+            sha = run.get("head_sha") or ""
+            it_id = commit_to_iter.get(sha)
+            if it_id is None:
+                continue
+            wf_name = run.get("name") or f"workflow #{run['id']}"
+            key = (wf_name, it_id)
+            if key in seen:
+                continue
+            seen.add(key)
+            done = run.get("status") == "completed"
+            self._build_meta[run["id"]] = {"kind": "workflow", "head_sha": sha}
+            found.append(make_build(
+                id=run["id"],
+                number=str(run.get("run_number") or run["id"]),
+                iter=it_id,
+                status="completed" if done else (run.get("status") or ""),
+                result=run.get("conclusion") or run.get("status") or "",
+                pipeline=wf_name,
+                url=run.get("html_url") or f"{self.api.origin}/{self.api.owner}/{self.api.repo}/actions/runs/{run['id']}",
+            ))
+            if len(found) >= limit:
+                return found
+
+        # 2. Standalone check runs (not covered by an Actions workflow job) on the latest commit.
+        if iterations:
+            latest = iterations[-1]
+            sha = latest.get("commit") or ""
+            if sha:
+                check_runs = self.api.paginate(f"commits/{sha}/check-runs", items_key="check_runs")
+                wf_job_ids = set()
+                for b in found:
+                    if b["iter"] == latest["id"] and self._build_meta.get(b["id"], {}).get("kind") == "workflow":
+                        for j in self.api.paginate(f"actions/runs/{b['id']}/jobs", items_key="jobs"):
+                            wf_job_ids.add(j["id"])
+                standalone = [cr for cr in check_runs if cr["id"] not in wf_job_ids]
+                if standalone:
+                    cid = f"checks-{latest['id']}"
+                    self._build_meta[cid] = {"kind": "checks", "check_runs": standalone}
+                    done = all(cr.get("status") == "completed" for cr in standalone)
+                    conclusions = [cr.get("conclusion") or cr.get("status") or "" for cr in standalone]
+                    result = "failure" if "failure" in conclusions else (conclusions[0] if conclusions else "completed")
+                    found.append(make_build(
+                        id=cid,
+                        number="",
+                        iter=latest["id"],
+                        status="completed" if done else "in_progress",
+                        result=result,
+                        pipeline="Checks",
+                        url=standalone[0].get("html_url") or f"{self.api.origin}/{self.api.owner}/{self.api.repo}/pull/{pr_id}/checks",
+                    ))
+        return found
+
+    def _annotations_for(self, check_run_id, job_name):
+        anns = self.api.paginate(f"check-runs/{check_run_id}/annotations")
+        out = []
+        for a in anns:
+            out.append(_analysis.finding(
+                raw=a.get("path") or "",
+                line=a.get("start_line") or None,
+                col=a.get("start_column") or None,
+                sev=_ANNOTATION_SEV.get((a.get("annotation_level") or "").lower(), "warning"),
+                rule=a.get("title") or "",
+                msg=(a.get("message") or "").strip(),
+                src=f"check {job_name}",
+                tool=job_name,
+            ))
+        return out
+
+    def build_findings(self, build_obj, opts, outdir):
+        cfg = opts["config"] if "config" in opts else _analysis.resolve_config(opts, self)
+        meta = self._build_meta.get(build_obj["id"], {"kind": "workflow"})
+        out, skipped = [], []
+
+        if meta["kind"] == "checks":
+            if cfg.get("steps") != []:
+                for cr in meta.get("check_runs") or []:
+                    name = cr.get("name") or f"check-{cr['id']}"
+                    if matches_step(cfg, name) and ((cr.get("output") or {}).get("annotations_count", 1) != 0):
+                        out += self._annotations_for(cr["id"], name)
+            return out
+
+        # Workflow run: check-run annotations per job + Actions artifacts.
+        run_id = build_obj["id"]
+        if cfg.get("steps") != []:
+            jobs = self.api.paginate(f"actions/runs/{run_id}/jobs", items_key="jobs")
+            for job in jobs:
+                jname = job.get("name") or f"job-{job['id']}"
+                if matches_step(cfg, jname):
+                    out += self._annotations_for(job["id"], jname)
+
+        if cfg.get("artifacts"):
+            arts = self.api.paginate(f"actions/runs/{run_id}/artifacts", items_key="artifacts")
+            for art in arts:
+                if art.get("expired"):
+                    continue
+                aname = art.get("name") or ""
+                rules = matching_artifact_rules(cfg, aname)
+                if not rules:
+                    continue
+                url = art.get("archive_download_url")
+                if not url:
+                    continue
+                try:
+                    blob = self.api.fetch_url(url, _analysis.MAX_ARTIFACT_BYTES)
+                except PostError as e:
+                    print(f"  artifact {aname}: skipped ({e})", file=sys.stderr)
+                    continue
+                found, art_skipped = _analysis.extract_zip_findings(
+                    blob, run_id, f"artifact-{art['id']}", outdir, rules=rules)
+                out += found
+                skipped += art_skipped
+            if skipped:
+                print(f"  build {run_id}: {len(skipped)} artifact file(s) in formats I do not read "
+                      f"(kept on disk), e.g. {skipped[0]}", file=sys.stderr)
+        return out
+
+    def build_info(self, build_obj):
+        meta = self._build_meta.get(build_obj["id"], {"kind": "workflow"})
+        steps, artifacts = [], []
+        if meta["kind"] == "checks":
+            for cr in meta.get("check_runs") or []:
+                name = cr.get("name") or f"check-{cr['id']}"
+                count = (cr.get("output") or {}).get("annotations_count")
+                steps.append({
+                    "name": name,
+                    "kind": cr.get("conclusion") or cr.get("status") or "check",
+                    "issues": count if count is not None else 0,
+                    "located": count if count is not None else 0,
+                })
+            return {"steps_heading": "Checks", "steps": steps, "artifacts": artifacts}
+
+        run_id = build_obj["id"]
+        for job in self.api.paginate(f"actions/runs/{run_id}/jobs", items_key="jobs"):
+            jname = job.get("name") or f"job-{job['id']}"
+            anns = self.api.paginate(f"check-runs/{job['id']}/annotations")
+            steps.append({
+                "name": jname,
+                "kind": job.get("conclusion") or job.get("status") or "job",
+                "issues": len(anns),
+                "located": sum(1 for a in anns if a.get("path") and a.get("start_line")),
+            })
+        for art in self.api.paginate(f"actions/runs/{run_id}/artifacts", items_key="artifacts"):
+            if not art.get("expired"):
+                artifacts.append({"name": art.get("name", ""), "kind": "actions artifact"})
+        return {"steps_heading": "Jobs", "steps": steps, "artifacts": artifacts}
+
+    def file_history(self, paths, branch, days=90, cap=40):
+        since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT00:00:00Z")
+        out = {}
+        for path in track(sorted(paths)[:cap], "File history"):
+            try:
+                commits = self.api.json(
+                    "commits", missing_ok=True,
+                    sha=branch, path=path.lstrip("/"), since=since, per_page=100)
+            except SystemExit as e:
+                print(f"\n  git history unavailable ({e}), skipped", file=sys.stderr)
+                return None
+            if not isinstance(commits, list):
+                commits = []
+            authors = set()
+            log = []
+            for c in commits:
+                ci = c.get("commit") or {}
+                au = ci.get("author") or {}
+                name = au.get("name") or _login(c.get("author"))
+                if name:
+                    authors.add(name)
+                if len(log) < 30 and c.get("sha"):
+                    log.append({
+                        "id": c["sha"],
+                        "a": name,
+                        "d": (au.get("date") or "")[:10],
+                        "m": (ci.get("message") or "").split("\n")[0][:160],
+                    })
+            last = log[0]["d"] if log else ""
+            out[path] = {"commits": len(commits), "authors": len(authors), "last": last, "log": log}
+        web = f"{self.api.origin}/{self.api.owner}/{self.api.repo}"
+        return make_file_history(days=days, branch=branch, web=web, files=out)
+
+    @contextlib.contextmanager
+    def soft_auth(self):
+        self.api.soft_auth = True
+        try:
+            yield
+        finally:
+            self.api.soft_auth = False
+
+    def set_web_mode(self):
+        self.api.source = "web"
+
+    def _write_provider(self, token):
+        write_api = GitHubApi(self.api.origin, self.api.owner, self.api.repo, token,
+                              self.api.host, source="web")
+        wp = GitHubProvider(write_api, self.repo_label)
+        wp._base_sha = self._base_sha
+        wp._head_sha = self._head_sha
+        wp._merge_base = self._merge_base
+        wp._commits = dict(self._commits)
+        wp._commit_to_iter = dict(self._commit_to_iter)
+        wp._gql_threads = dict(self._gql_threads)
+        return wp
+
+    def default_write_provider(self):
+        return self._write_provider(self.api.token) if self.api.token else None
+
+    def with_write_token(self, token, *, remember=False, verify_pr_id=None):
+        wp = self._write_provider(token)
+        if verify_pr_id is not None:
+            wp.api.json(f"pulls/{verify_pr_id}")  # rejected -> PostError
+        if remember:
+            save_pat(self.api.host, token)
+        return wp
