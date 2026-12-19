@@ -1,4 +1,6 @@
-# Launcher for pr_pull. Usage: .\pr_pull.ps1 <PR URL or number> [options]
+# Launcher for pr_pull (Azure DevOps Server, github.com, gitlab.com).
+# Usage: .\pr_pull.ps1 <PR/MR URL or number> [options]
+# Auth: ADO_PAT / --set-pat (ADO), GITHUB_TOKEN or `gh` (GitHub), GITLAB_TOKEN or `glab` (GitLab).
 # On first run it installs the optional analysers (lizard, flawfinder) for the current user.
 # Set PR_PULL_NO_INSTALL=1 (or ADO_PR_PULL_NO_INSTALL=1) to skip that.
 $ErrorActionPreference = 'Stop'

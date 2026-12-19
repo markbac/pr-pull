@@ -1,4 +1,4 @@
-"""Pull an Azure DevOps Server pull request: details, files, versions, comments."""
+"""Pull a pull or merge request from Azure DevOps Server, GitHub or GitLab."""
 
-__version__ = "0.19.0"
+__version__ = "0.20.0"
 __date__ = "2026-12-19"

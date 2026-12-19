@@ -15,10 +15,10 @@ from .mock_ado import MockAdo, TOKEN
 def isolated_settings():
     """Point the settings folder at a temporary directory so tests never touch real ones."""
     with tempfile.TemporaryDirectory() as tmp:
-        old = {k: os.environ.get(k) for k in ("APPDATA", "ADO_PAT", "ADO_PAT_WRITE")}
+        old = {k: os.environ.get(k) for k in ("APPDATA", "ADO_PAT", "ADO_PAT_WRITE", "GITHUB_TOKEN", "GITLAB_TOKEN")}
         os.environ["APPDATA"] = tmp
-        os.environ.pop("ADO_PAT", None)
-        os.environ.pop("ADO_PAT_WRITE", None)
+        for k in ("ADO_PAT", "ADO_PAT_WRITE", "GITHUB_TOKEN", "GITLAB_TOKEN"):
+            os.environ.pop(k, None)
         try:
             yield Path(tmp)
         finally:

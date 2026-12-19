@@ -1,15 +1,31 @@
 # pr_pull
 
-Review Azure DevOps Server pull requests locally. Standard library Python 3.9+, no installs.
+Review pull and merge requests on **Azure DevOps Server**, **GitHub (`github.com`)** and **GitLab (`gitlab.com`)** locally. Standard library Python 3.9+, no installs.
 
 ## Setup
 
+The provider is chosen automatically from the URL's host. `--add-repo` accepts Azure DevOps, GitHub and GitLab URLs (a PR/MR URL is trimmed back to the repository):
+
 ```powershell
-.\pr_pull.ps1 --add-repo myrepo "https://<server>/tfs/<collection>/<project>/_git/<repo>"
-.\pr_pull.ps1 --set-pat
+.\pr_pull.ps1 --add-repo ado-repo "https://<server>/tfs/<collection>/<project>/_git/<repo>"
+.\pr_pull.ps1 --add-repo gh-repo  "https://github.com/<owner>/<repo>"
+.\pr_pull.ps1 --add-repo gl-repo  "https://gitlab.com/<group>/<project>"
 ```
 
-The PAT needs Code (Read), plus Code (Read & write) to post comments and Build (Read) for static analysis.
+### Authentication
+
+- **Azure DevOps Server:** uses `ADO_PAT` if set, else the saved PAT (`.\pr_pull.ps1 --set-pat`), else prompts. Needs Code (Read), plus Code (Read & write) to post comments (optional separate `ADO_PAT_WRITE` / `--set-write-pat`) and Build (Read) for static analysis.
+- **GitHub (`github.com`):** uses `GITHUB_TOKEN` if set, else `gh auth token`, else a saved token, else prompts.
+- **GitLab (`gitlab.com`):** uses `GITLAB_TOKEN` if set, else `glab`, else a saved token, else prompts.
+
+Environment variables always take priority over `gh` / `glab` so you can pass a read-only token for pulling. Nothing is saved to disk when an environment variable or CLI supplies the token.
+
+There is no separate write token on GitHub or GitLab: the explicit confirmation step before posting (`--post` and in `--serve`) remains the guard against accidental comments.
+
+## Provider notes
+
+- **GitHub iterations:** iterations are the PR's commits, each compared against the merge base. A force-push replaces the commit list, and comments on commits that are no longer in the PR show as outdated.
+- **GitLab versions:** iterations are the merge request's diff versions in chronological order. Approvals are shown in place of votes.
 
 ## Use
 
@@ -36,9 +52,9 @@ by your Windows profile permissions only, so use a short-lived, narrowly scoped 
 ## Layout
 
 - `pr_pull.py`, `pr_pull.ps1`: launchers
-- `pr_pull/`: the package (`providers`, `config`, `pull`, `analysis`, `analysis_config`, `insight`, `post`, `server`, `viewer`)
+- `pr_pull/`: the package (`providers/{ado,gitlab,github}`, `config`, `pull`, `analysis`, `analysis_config`, `insight`, `post`, `server`, `viewer`)
 - `pr_pull/viewer/`: page template, stylesheet and numbered JavaScript parts, assembled into one page
-- `tests/`: unit and end-to-end tests against a fake Azure DevOps server
+- `tests/`: unit and end-to-end tests against fake Azure DevOps, GitHub and GitLab servers
 
 ## Tests
 
