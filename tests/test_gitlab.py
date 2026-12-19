@@ -133,11 +133,22 @@ class GitLabPullAndAnalysis(unittest.TestCase):
         self.assertEqual(git["/n.py"]["commits"], 0)
         data = build_data(self.bundle["pr"], self.bundle["iterations"], self.bundle["entries"],
                           self.bundle["history"], self.bundle["views"], self.prov.repo_label,
-                          with_local(self.bundle["analysis"], self.bundle["local"]), self.bundle["stats"])
+                          with_local(self.bundle["analysis"], self.bundle["local"]), self.bundle["stats"],
+                          provider=self.prov.name)
         self.assertIn("function render()", render_page(data))
+        self.assertEqual(data["provider"]["name"], "gitlab")
+        self.assertEqual(data["provider"]["request"], "MR")
+        self.assertEqual(data["provider"]["iter"], "version")
         write_html(self.out, self.bundle["pr"], self.bundle["iterations"], self.bundle["entries"],
-                   self.bundle["history"], self.bundle["views"], self.prov.repo_label)
-        self.assertTrue((self.out / "review.html").exists())
+                   self.bundle["history"], self.bundle["views"], self.prov.repo_label,
+                   provider=self.prov.name)
+        html_text = (self.out / "review.html").read_text(encoding="utf-8")
+        self.assertIn('"name": "gitlab"', html_text)
+        summary_md = (self.out / "summary.md").read_text(encoding="utf-8")
+        self.assertIn("# Merge request 5:", summary_md)
+        self.assertIn("## Approvals", summary_md)
+        self.assertIn("## Versions", summary_md)
+        self.assertIn("version 1", summary_md)
         raw_pr = json.loads((self.out / "pr.json").read_text(encoding="utf-8"))
         raw_threads = json.loads((self.out / "threads.json").read_text(encoding="utf-8"))
         self.assertEqual(raw_pr["iid"], 5)
@@ -325,6 +336,17 @@ class GitLabServeAndPost(unittest.TestCase):
         except urllib.error.HTTPError as e:
             return e.code, e.read()
 
+    def test_serve_page_requires_token_and_embeds_gitlab_provider(self):
+        code, _ = self.request("/")
+        self.assertEqual(code, 404)
+        code, body = self.request(f"/?t={self.state.token}")
+        self.assertEqual(code, 200)
+        html_text = body.decode("utf-8")
+        self.assertIn('"name": "gitlab"', html_text)
+        self.assertIn('"request": "MR"', html_text)
+        self.assertIn('"iter": "version"', html_text)
+        self.assertIn('"statuses": [["resolved", "Resolved"], ["unresolved", "Unresolved"]]', html_text)
+
     def test_serve_fileat_post_and_watch_changes(self):
         h = {"X-Token": self.state.token}
         code, body = self.request("/api/fileat", "POST", {"path": "/a.c", "commit": SHA["old"]}, h)
@@ -357,10 +379,67 @@ class GitLabServeAndPost(unittest.TestCase):
         self.assertEqual(self.state.changes(), [])
         self.mock.mr["state"] = "merged"
         code, body = self.request("/api/changes", "POST", {}, h)
-        self.assertEqual(json.loads(body)["items"], ["PR is now merged"])
+        self.assertEqual(json.loads(body)["items"], ["MR is now merged"])
         code, body = self.request("/api/refresh", "POST", {}, h)
-        self.assertEqual(json.loads(body)["live"]["pulled"], ["PR is now merged"])
+        self.assertEqual(json.loads(body)["live"]["pulled"], ["MR is now merged"])
         self.assertEqual(self.state.changes(), [])
+
+    def test_serve_watch_detects_new_push_and_pulls_updated_files(self):
+        mock = MockGitLab().start()
+        httpd = None
+        try:
+            prov, mr_iid = make_gitlab_provider(mock)
+            with isolated_settings(), tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp)
+                bundle = pull(prov, mr_iid, out, True, None)
+                prov.set_web_mode()
+                state = server.State(prov, mr_iid, out, bundle, analysis=None)
+                httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(state))
+                port = httpd.server_address[1]
+                threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+                def call(path, method="POST", body=None):
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}{path}", method=method,
+                        data=None if body is None else json.dumps(body).encode(),
+                        headers={"Host": f"127.0.0.1:{port}", "X-Token": state.token},
+                    )
+                    with urllib.request.urlopen(req) as r:
+                        return r.status, json.loads(r.read())
+
+                sha3 = "3" * 40
+                mock.versions.insert(0, {
+                    "id": 30, "created_at": "2026-12-03T10:00:00Z",
+                    "base_commit_sha": SHA["base"], "start_commit_sha": SHA["base"], "head_commit_sha": sha3,
+                })
+                mock.mr["sha"] = sha3
+                mock.mr["diff_refs"]["head_sha"] = sha3
+                mock.files[(sha3, "a.c")] = b"int x;\nint y;\nint z;\nint w;\n"
+                mock.files[(sha3, "n.py")] = mock.files[(SHA["c2"], "n.py")]
+                mock.version_diffs[30] = [
+                    {"old_path": "a.c", "new_path": "a.c", "new_file": False, "deleted_file": False,
+                     "renamed_file": False, "diff": "@@ -1,1 +1,4 @@\n int x;\n+int y;\n+int z;\n+int w;\n"},
+                    mock.version_diffs[20][1],
+                ]
+                mock.compare_diffs[(SHA["c2"], sha3)] = [
+                    {"old_path": "a.c", "new_path": "a.c", "new_file": False, "deleted_file": False, "renamed_file": False},
+                ]
+
+                code, chg = call("/api/changes", "POST", {})
+                self.assertEqual((code, chg["items"]), (200, ["1 new push (version 3)"]))
+
+                code, ref = call("/api/refresh", "POST", {})
+                self.assertEqual(code, 200)
+                self.assertEqual(ref["live"]["pulled"], ["1 new push (version 3)"])
+                self.assertEqual(len(ref["iterations"]), 3)
+                self.assertEqual(ref["iterations"][-1]["sha"], sha3)
+                self.assertIn("int w;", (out / "files" / "a.c").read_text(encoding="utf-8"))
+                self.assertEqual(state.changes(), [])
+        finally:
+            if httpd is not None:
+                httpd.shutdown()
+                httpd.server_close()
+            mock.stop()
 
     def test_cli_post_main_with_confirmation(self):
         mock = MockGitLab().start()

@@ -98,7 +98,7 @@ class State:
             items.append(f"{moved} thread status change{'s' if moved > 1 else ''}")
         pr = self.provider.get_pr(self.pr_id)
         if pr.get("status") != b["pr"].get("status"):
-            items.append(f"PR is now {pr.get('status')}")
+            items.append(f"{meta['request']} is now {pr.get('status')}")
         votes = {r["name"]: r["vote"] for r in pr.get("reviewers", [])}
         was_votes = {r["name"]: r["vote"] for r in b["pr"].get("reviewers", [])}
         for who, vote in votes.items():
