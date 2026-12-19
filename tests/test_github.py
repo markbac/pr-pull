@@ -91,7 +91,8 @@ class GitHubPullAndAnalysis(unittest.TestCase):
         self.assertEqual((t101["path"], t101["line"], t101["side"], t101["iter"], t101["status"]),
                          ("/a.c", 2, "right", 1, "unresolved"))
         self.assertEqual(len(t101["comments"]), 2)
-        self.assertEqual(by_id["issue-201"]["path"], "(general)")
+        # General PR conversation comments have status "comment" (not permanently "unresolved").
+        self.assertEqual((by_id["issue-201"]["path"], by_id["issue-201"]["status"]), ("(general)", "comment"))
 
     def test_check_runs_annotations_and_actions_artifacts(self):
         a = self.bundle["analysis"]
@@ -101,6 +102,13 @@ class GitHubPullAndAnalysis(unittest.TestCase):
         self.assertIn("GHTool", tools)         # Actions SARIF artifact
         mapped = {f["path"] for f in a["findings"] if f["path"]}
         self.assertEqual(mapped, {"/a.c", "/n.py"})
+        # Workflow runs queried by head_sha without event filter, picking up both pull_request & push runs
+        # while ignoring unrelated runs on other commits.
+        self.assertTrue(all(q["head_sha"] is not None and q["event"] is None for q in self.mock.runs_queries))
+        build_ids = {b["id"] for b in a["builds"]}
+        self.assertIn(702, build_ids)   # pull_request run
+        self.assertIn(701, build_ids)   # push-triggered run
+        self.assertNotIn(799, build_ids)  # unrelated repo run
 
     def test_token_is_never_sent_to_redirected_artifact_host(self):
         self.assertGreaterEqual(len(self.mock.artifact_requests), 1)
@@ -115,6 +123,7 @@ class GitHubPullAndAnalysis(unittest.TestCase):
                           self.bundle["history"], self.bundle["views"], self.prov.repo_label,
                           with_local(self.bundle["analysis"], self.bundle["local"]), self.bundle["stats"])
         self.assertIn("function render()", render_page(data))
+        self.assertEqual([it["sha"] for it in data["iterations"]], [SHA["c1"], SHA["c2"]])
         write_html(self.out, self.bundle["pr"], self.bundle["iterations"], self.bundle["entries"],
                    self.bundle["history"], self.bundle["views"], self.prov.repo_label)
         self.assertTrue((self.out / "review.html").exists())
@@ -143,6 +152,106 @@ class GitHubPullAndAnalysis(unittest.TestCase):
                                        self.bundle["iterations"], self.bundle["entries"],
                                        analysis.make_analysis_opts(), Path(tmp))
                 self.assertEqual({f["tool"] for f in res["findings"]}, {"GHTool"})
+
+
+class GitHubEdgeCases(unittest.TestCase):
+    def test_force_push_refuses_posting_to_stale_commit_sha(self):
+        mock = MockGitHub().start()
+        try:
+            prov, pr_num = make_github_provider(mock)
+            prov.list_iterations(pr_num)
+            # Draft captured SHA["c2"] before a force-push replaced the commit list.
+            draft = {"kind": "new", "path": "/a.c", "line": 2, "iter": 2, "commit": SHA["c2"], "text": "Wait"}
+            new_sha = "9" * 40
+            mock.commits = [
+                {"sha": new_sha, "commit": {"message": "rebased", "committer": {"name": "Dev", "date": "2026-12-03T10:00:00Z"}}}
+            ]
+            with self.assertRaises(GH.PostError) as ctx:
+                prov.post_comment(pr_num, draft)
+            self.assertIn("no longer in this PR", str(ctx.exception))
+            self.assertEqual(mock.log, [])
+        finally:
+            mock.stop()
+
+    def test_line_outside_diff_falls_back_to_file_comment_with_line_prefix(self):
+        mock = MockGitHub().start()
+        try:
+            prov, pr_num = make_github_provider(mock)
+            prov.get_pr(pr_num)
+            prov.list_iterations(pr_num)
+            # a.c diff only covers lines 1..3; line 50 is outside the diff hunks.
+            prov.post_comment(pr_num, {
+                "kind": "new", "path": "/a.c", "line": 50, "iter": 2, "commit": SHA["c2"], "text": "Out of diff"
+            })
+            self.assertEqual(mock.log[-1], ("POST", "pulls/5/comments", {
+                "body": "Line 50: Out of diff",
+                "commit_id": SHA["c2"],
+                "path": "a.c",
+                "subject_type": "file",
+            }))
+
+            # Multi-line range extending outside diff also falls back cleanly.
+            prov.post_comment(pr_num, {
+                "kind": "new", "path": "/a.c", "line": 2, "endLine": 50, "iter": 2, "commit": SHA["c2"], "text": "Wide"
+            })
+            self.assertEqual(mock.log[-1][2]["body"], "Lines 2-50: Wide")
+            self.assertEqual(mock.log[-1][2]["subject_type"], "file")
+        finally:
+            mock.stop()
+
+    def test_large_pr_limits_warn_and_head_uses_pulls_files(self):
+        mock = MockGitHub().start()
+        try:
+            prov, pr_num = make_github_provider(mock)
+            prov.get_pr(pr_num)
+            err = io.StringIO()
+            with um.patch.object(GH, "_COMMIT_API_LIMIT", 2), \
+                    um.patch.object(GH, "_COMPARE_FILES_LIMIT", 2), \
+                    contextlib.redirect_stderr(err):
+                prov.list_iterations(pr_num)
+                # Intermediate step uses compare API and triggers the 300-file warning when at limit.
+                prov.list_changes(pr_num, 2, compare_to=1)
+                # Head commit base-to-latest uses pulls/5/files (paginated up to 3,000 files).
+                head_files = prov.list_changes(pr_num, 2)
+            self.assertIn("2 commits (the API limit)", err.getvalue())
+            self.assertIn("2 files (the API limit)", err.getvalue())
+            self.assertEqual([f["path"] for f in head_files], ["/a.c", "/n.py"])
+        finally:
+            mock.stop()
+
+    def test_rate_limit_403_and_429_produce_clear_messages(self):
+        mock = MockGitHub().start()
+        try:
+            prov, pr_num = make_github_provider(mock)
+            mock.rate_limit = (403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1797681600"})
+            with self.assertRaises(SystemExit) as ctx:
+                prov.get_pr(pr_num)
+            self.assertIn("GitHub API rate limit exceeded", str(ctx.exception))
+            self.assertIn("resets at", str(ctx.exception))
+
+            mock.rate_limit = (429, {"Retry-After": "45"})
+            with self.assertRaises(SystemExit) as ctx2:
+                prov.get_pr(pr_num)
+            self.assertIn("retry after 45s", str(ctx2.exception))
+        finally:
+            mock.stop()
+
+    def test_viewer_add_draft_attaches_commit_sha(self):
+        import shutil, subprocess
+        from pr_pull.viewer import VIEWER_DIR
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        src = (VIEWER_DIR / "02_drafts.js").read_text("utf-8")
+        js = (
+            "const D={pr:{repo:'acme/widget',id:5},iterations:[{id:1,sha:'" + SHA["c1"] + "'},{id:2,sha:'" + SHA["c2"] + "'}]};"
+            "const localStorage={getItem:()=>null,setItem:()=>{}};const render=()=>{};const el=()=>null;const itLabel=i=>'iter '+i;"
+            + src
+            + "\naddDraft({kind:'new',path:'/a.c',line:2,iter:2,text:'hi'});"
+            + "console.log(JSON.stringify(drafts[0]));"
+        )
+        out = subprocess.run([node, "-e", js], capture_output=True, text=True, check=True).stdout
+        self.assertEqual(json.loads(out)["commit"], SHA["c2"])
 
 
 class GitHubServeAndPost(unittest.TestCase):

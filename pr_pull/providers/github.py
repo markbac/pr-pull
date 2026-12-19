@@ -57,6 +57,9 @@ _ANNOTATION_SEV = {
 
 _PR_PATH_RE = re.compile(r"^/([^/]+)/([^/]+)/pull/(\d+)(?:/|$)")
 _LINK_NEXT_RE = re.compile(r'<([^>]+)>;\s*rel="next"')
+_HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+_COMMIT_API_LIMIT = 250
+_COMPARE_FILES_LIMIT = 300
 
 _THREADS_QUERY = """
 query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
@@ -162,6 +165,48 @@ def _obtain_github_token(host, force_new=False):
     return obtain_pat(host, "GITHUB_TOKEN", f"GitHub token for {host}", False)
 
 
+def _rate_limit_message(err):
+    """Return a clear rate-limit message for HTTP 403/429 responses, or None."""
+    hdrs = getattr(err, "headers", None)
+    if not hdrs or err.code not in (403, 429):
+        return None
+    remaining = (hdrs.get("X-RateLimit-Remaining") or "").strip()
+    retry_after = (hdrs.get("Retry-After") or "").strip()
+    if err.code != 429 and remaining != "0" and not retry_after:
+        return None
+    if retry_after:
+        return f"GitHub API rate limit exceeded (retry after {retry_after}s)."
+    reset = (hdrs.get("X-RateLimit-Reset") or "").strip()
+    if reset.isdigit():
+        when = datetime.fromtimestamp(int(reset), tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        return f"GitHub API rate limit exceeded (resets at {when})."
+    return "GitHub API rate limit exceeded. Wait for reset or use an authenticated token."
+
+
+def _diff_right_lines(patch):
+    """Return the set of 1-based right-side (new file) line numbers present in a unified diff patch."""
+    lines = set()
+    new_ln = 0
+    in_hunk = False
+    for raw in (patch or "").splitlines():
+        m = _HUNK_RE.match(raw)
+        if m:
+            new_ln = int(m.group(1))
+            in_hunk = True
+            continue
+        if not in_hunk:
+            continue
+        if raw.startswith("+"):
+            lines.add(new_ln)
+            new_ln += 1
+        elif raw.startswith("-") or raw.startswith("\\"):
+            continue
+        else:
+            lines.add(new_ln)
+            new_ln += 1
+    return lines
+
+
 class _StripAuthRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Strip Authorization header whenever redirected to a different host (e.g. artifact storage)."""
 
@@ -261,6 +306,11 @@ class GitHubApi:
                 raise AuthError from e
             if e.code == 404 and missing_ok:
                 return None, {}
+            rl = _rate_limit_message(e)
+            if rl:
+                if max_bytes is not None:
+                    raise PostError(rl) from e
+                sys.exit(rl)
             if max_bytes is not None:
                 raise PostError(f"HTTP {e.code} {e.reason}") from e
             sys.exit(f"HTTP {e.code} {e.reason} for {url}")
@@ -363,6 +413,9 @@ class GitHubApi:
                         sys.exit("The new GitHub token was also rejected.")
                     self.reauth()
                     continue
+                rl = _rate_limit_message(e)
+                if rl:
+                    raise PostError(rl) from e
                 detail = e.read().decode("utf-8", "replace")[:300]
                 raise PostError(f"HTTP {e.code} {e.reason}: {detail}") from e
             except urllib.error.URLError as e:
@@ -472,6 +525,7 @@ def _build_threads(review_comments, issue_comments, gql_by_root, commit_to_iter,
         ))
 
     # General PR conversation comments (issues/{n}/comments).
+    # GitHub issue comments cannot be resolved, so give them status "comment" rather than "unresolved".
     for ic in issue_comments:
         body = ic.get("body") or ""
         if not body:
@@ -479,7 +533,7 @@ def _build_threads(review_comments, issue_comments, gql_by_root, commit_to_iter,
         tid = f"issue-{ic['id']}"
         threads.append(make_thread(
             id=tid,
-            status="unresolved",
+            status="comment",
             path="(general)",
             line=None,
             end_line=None,
@@ -515,6 +569,7 @@ class GitHubProvider(Provider):
         self._merge_base = ""
         self._commits = {}         # iter_id -> commit_sha
         self._commit_to_iter = {}  # commit_sha -> iter_id
+        self._patches = {}         # commit_sha -> {rel_path: patch_text}
         self._gql_threads = {}     # root_comment_id -> {node_id, resolved, outdated}
         self._build_meta = {}      # build_id -> {"kind": "workflow"|"checks", ...}
 
@@ -567,6 +622,9 @@ class GitHubProvider(Provider):
     def list_iterations(self, pr_id):
         merge_base = self._resolve_merge_base(pr_id)
         raw_commits = self.api.paginate(f"pulls/{pr_id}/commits")
+        if len(raw_commits) >= _COMMIT_API_LIMIT:
+            print(f"  note: GitHub returned {len(raw_commits)} commits (the API limit); "
+                  "later commits may not be listed as iterations", file=sys.stderr)
         self._commits = {}
         self._commit_to_iter = {}
         out = []
@@ -590,12 +648,23 @@ class GitHubProvider(Provider):
         if not self._commits:
             self.list_iterations(pr_id)
 
+    def _record_patches(self, commit_sha, files):
+        self._patches[commit_sha] = {
+            f["filename"]: f.get("patch") or "" for f in files if f.get("filename")
+        }
+
     def list_changes(self, pr_id, iteration_id, compare_to=None, *, warn_skipped=False):
         self._ensure_commits(pr_id)
         cur = self._commits.get(iteration_id)
         if not cur:
             return []
         if compare_to is None:
+            # For the PR's head commit, use pulls/{n}/files (paginated up to 3,000 files;
+            # compare API caps at 300 files).
+            if cur == self._head_sha or (not self._head_sha and iteration_id == max(self._commits)):
+                files = self.api.paginate(f"pulls/{pr_id}/files")
+                self._record_patches(cur, files)
+                return [_adapt_file(f) for f in files if f.get("filename")]
             base = self._resolve_merge_base(pr_id)
         else:
             base = self._commits.get(compare_to)
@@ -603,6 +672,11 @@ class GitHubProvider(Provider):
             return []
         comp = self.api.json(f"compare/{base}..{cur}")
         files = comp.get("files") or [] if isinstance(comp, dict) else []
+        if len(files) >= _COMPARE_FILES_LIMIT:
+            print(f"  note: GitHub compare returned {len(files)} files (the API limit); "
+                  "changed files for this step may be incomplete", file=sys.stderr)
+        if compare_to is None:
+            self._record_patches(cur, files)
         return [_adapt_file(f) for f in files if f.get("filename")]
 
     def read_file(self, path, commit):
@@ -668,31 +742,62 @@ class GitHubProvider(Provider):
     def raw_threads(self, threads):
         return self._raw_threads if self._raw_threads is not None else threads
 
+    def _patch_for(self, pr_id, commit_sha, rel_path):
+        if commit_sha not in self._patches:
+            if commit_sha == self._head_sha or (
+                self._commits and commit_sha == self._commits.get(max(self._commits))
+            ):
+                files = self.api.paginate(f"pulls/{pr_id}/files")
+            else:
+                base = self._resolve_merge_base(pr_id)
+                comp = self.api.json(f"compare/{base}..{commit_sha}", missing_ok=True)
+                files = (comp.get("files") or []) if isinstance(comp, dict) else []
+            self._record_patches(commit_sha, files)
+        return (self._patches.get(commit_sha) or {}).get(rel_path)
+
     def post_comment(self, pr_id, draft):
         if not draft.get("path"):
             self.api.send("POST", f"issues/{pr_id}/comments", {"body": draft["text"]})
             return
-        it_id = draft.get("iter")
-        sha = self._commits.get(it_id)
-        if not sha:
-            self.list_iterations(pr_id)
+        # Always verify against the current PR commits so a force-push never posts to the wrong commit.
+        self.list_iterations(pr_id)
+        wanted_sha = draft.get("commit")
+        if wanted_sha:
+            if wanted_sha not in self._commit_to_iter:
+                raise PostError(
+                    f"Commit {wanted_sha[:8]} is no longer in this PR (force-pushed or rebased); "
+                    "pull updates and re-draft."
+                )
+            sha = wanted_sha
+        else:
+            it_id = draft.get("iter")
             sha = self._commits.get(it_id)
-        if not sha and self._commits:
-            sha = self._commits[max(self._commits)]
-        if not sha:
-            raise PostError("Cannot determine commit SHA for review comment.")
+            if not sha:
+                raise PostError(f"Iteration {it_id} is no longer in this PR; pull updates and re-draft.")
         rel = draft["path"].lstrip("/")
         body = {"body": draft["text"], "commit_id": sha, "path": rel}
         line = draft.get("line")
         end_line = draft.get("endLine")
         if line:
-            body["side"] = "RIGHT"
-            if end_line and end_line > line:
-                body["start_line"] = line
-                body["start_side"] = "RIGHT"
-                body["line"] = end_line
+            patch = self._patch_for(pr_id, sha, rel)
+            in_diff = True
+            if patch is not None:
+                diff_lines = _diff_right_lines(patch)
+                targets = (line, end_line) if (end_line and end_line > line) else (line,)
+                in_diff = all(ln in diff_lines for ln in targets)
+            if in_diff:
+                body["side"] = "RIGHT"
+                if end_line and end_line > line:
+                    body["start_line"] = line
+                    body["start_side"] = "RIGHT"
+                    body["line"] = end_line
+                else:
+                    body["line"] = line
             else:
-                body["line"] = line
+                # Line is outside the PR diff hunks: post as a file-level comment with line prefix.
+                prefix = f"Lines {line}-{end_line}: " if (end_line and end_line > line) else f"Line {line}: "
+                body["body"] = prefix + draft["text"]
+                body["subject_type"] = "file"
         else:
             body["subject_type"] = "file"
         self.api.send("POST", f"pulls/{pr_id}/comments", body)
@@ -719,34 +824,36 @@ class GitHubProvider(Provider):
 
     def list_builds(self, pr_id, pr, iterations, limit=20):
         self._build_meta = {}
-        commit_to_iter = {it["commit"]: it["id"] for it in iterations if it.get("commit")}
         found, seen = [], set()
 
-        # 1. Actions workflow runs matching commits in this PR.
-        runs = self.api.paginate("actions/runs", items_key="workflow_runs", max_items=100, event="pull_request")
-        for run in runs:
-            sha = run.get("head_sha") or ""
-            it_id = commit_to_iter.get(sha)
-            if it_id is None:
+        # 1. Actions workflow runs queried per commit SHA (newest first, any trigger event)
+        #    so busy repos and push-triggered workflows are never missed.
+        for it in reversed(iterations):
+            sha = it.get("commit") or ""
+            if not sha:
                 continue
-            wf_name = run.get("name") or f"workflow #{run['id']}"
-            key = (wf_name, it_id)
-            if key in seen:
-                continue
-            seen.add(key)
-            done = run.get("status") == "completed"
-            self._build_meta[run["id"]] = {"kind": "workflow", "head_sha": sha}
-            found.append(make_build(
-                id=run["id"],
-                number=str(run.get("run_number") or run["id"]),
-                iter=it_id,
-                status="completed" if done else (run.get("status") or ""),
-                result=run.get("conclusion") or run.get("status") or "",
-                pipeline=wf_name,
-                url=run.get("html_url") or f"{self.api.origin}/{self.api.owner}/{self.api.repo}/actions/runs/{run['id']}",
-            ))
+            runs = self.api.paginate("actions/runs", items_key="workflow_runs", max_items=50, head_sha=sha)
+            for run in runs:
+                wf_name = run.get("name") or f"workflow #{run['id']}"
+                key = (wf_name, it["id"])
+                if key in seen:
+                    continue
+                seen.add(key)
+                done = run.get("status") == "completed"
+                self._build_meta[run["id"]] = {"kind": "workflow", "head_sha": sha}
+                found.append(make_build(
+                    id=run["id"],
+                    number=str(run.get("run_number") or run["id"]),
+                    iter=it["id"],
+                    status="completed" if done else (run.get("status") or ""),
+                    result=run.get("conclusion") or run.get("status") or "",
+                    pipeline=wf_name,
+                    url=run.get("html_url") or f"{self.api.origin}/{self.api.owner}/{self.api.repo}/actions/runs/{run['id']}",
+                ))
+                if len(found) >= limit:
+                    break
             if len(found) >= limit:
-                return found
+                break
 
         # 2. Standalone check runs (not covered by an Actions workflow job) on the latest commit.
         if iterations:
@@ -924,6 +1031,7 @@ class GitHubProvider(Provider):
         wp._merge_base = self._merge_base
         wp._commits = dict(self._commits)
         wp._commit_to_iter = dict(self._commit_to_iter)
+        wp._patches = dict(self._patches)
         wp._gql_threads = dict(self._gql_threads)
         return wp
 

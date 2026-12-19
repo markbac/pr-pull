@@ -2,7 +2,8 @@
 const KEY='adopr-'+D.pr.repo+'-'+D.pr.id;
 let drafts=[];try{drafts=JSON.parse(localStorage.getItem(KEY)||'[]')}catch(e){}
 const persist=()=>{try{localStorage.setItem(KEY,JSON.stringify(drafts))}catch(e){}};
-const addDraft=d=>{drafts.push(d);persist();render()};
+const iterSha=id=>{const it=(D.iterations||[]).find(x=>x.id===id);return (it&&it.sha)||undefined};
+const addDraft=d=>{if(d.kind==='new'&&d.path&&!d.commit&&d.iter){const s=iterSha(d.iter);if(s)d.commit=s}drafts.push(d);persist();render()};
 const rmDraft=d=>{drafts=drafts.filter(x=>x!==d);persist();render()};
 const STATUS=[['','No status change'],['fixed','Resolved'],['wontFix',"Won't fix"],['closed','Closed'],['byDesign','By design'],['active','Active'],['pending','Pending']];
 function editor(o){

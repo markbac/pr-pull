@@ -51,22 +51,24 @@ COMMITS = [
                                   "committer": {"name": "Dev", "date": "2026-12-02T10:00:00Z"}}},
 ]
 
+A_PATCH = "@@ -1,1 +1,3 @@\n int x;\n+int y;\n+int z;\n"
+N_PATCH = "@@ -0,0 +1,5 @@\n+print(2)\n+try:\n+    pass\n+except:\n+    pass\n"
+
+PR_FILES = [
+    {"filename": "a.c", "status": "modified", "patch": A_PATCH},
+    {"filename": "n.py", "status": "added", "patch": N_PATCH},
+]
+
 COMPARE = {
-    f"{SHA['base']}...{SHA['c2']}": {"merge_base_commit": {"sha": SHA["base"]}, "files": [
-        {"filename": "a.c", "status": "modified"},
-        {"filename": "n.py", "status": "added"},
-    ]},
+    f"{SHA['base']}...{SHA['c2']}": {"merge_base_commit": {"sha": SHA["base"]}, "files": PR_FILES},
     f"{SHA['base']}..{SHA['c1']}": {"merge_base_commit": {"sha": SHA["base"]}, "files": [
-        {"filename": "a.c", "status": "modified"},
-        {"filename": "n.py", "status": "added"},
+        {"filename": "a.c", "status": "modified", "patch": "@@ -1,1 +1,2 @@\n int x;\n+int y;\n"},
+        {"filename": "n.py", "status": "added", "patch": "@@ -0,0 +1,1 @@\n+print(1)\n"},
     ]},
-    f"{SHA['base']}..{SHA['c2']}": {"merge_base_commit": {"sha": SHA["base"]}, "files": [
-        {"filename": "a.c", "status": "modified"},
-        {"filename": "n.py", "status": "added"},
-    ]},
+    f"{SHA['base']}..{SHA['c2']}": {"merge_base_commit": {"sha": SHA["base"]}, "files": PR_FILES},
     f"{SHA['c1']}..{SHA['c2']}": {"merge_base_commit": {"sha": SHA["c1"]}, "files": [
-        {"filename": "a.c", "status": "modified"},
-        {"filename": "n.py", "status": "modified"},
+        {"filename": "a.c", "status": "modified", "patch": "@@ -1,2 +1,3 @@\n int x;\n int y;\n+int z;\n"},
+        {"filename": "n.py", "status": "modified", "patch": N_PATCH},
     ]},
 }
 
@@ -108,12 +110,15 @@ ISSUE_COMMENTS = [
 ]
 
 WORKFLOW_RUNS = [
-    {"id": 702, "run_number": 2, "name": "CI", "head_sha": SHA["c2"],
+    {"id": 702, "run_number": 2, "name": "CI", "head_sha": SHA["c2"], "event": "pull_request",
      "status": "completed", "conclusion": "success",
      "html_url": "https://github.com/acme/widget/actions/runs/702"},
-    {"id": 701, "run_number": 1, "name": "CI", "head_sha": SHA["c1"],
+    {"id": 701, "run_number": 1, "name": "CI", "head_sha": SHA["c1"], "event": "push",
      "status": "completed", "conclusion": "failure",
      "html_url": "https://github.com/acme/widget/actions/runs/701"},
+    {"id": 799, "run_number": 99, "name": "OtherRepoRun", "head_sha": "f" * 40, "event": "pull_request",
+     "status": "completed", "conclusion": "success",
+     "html_url": "https://github.com/acme/widget/actions/runs/799"},
 ]
 
 RUN_JOBS = {
@@ -162,6 +167,7 @@ class MockGitHub:
         self.pr = copy.deepcopy(PR)
         self.reviews = copy.deepcopy(REVIEWS)
         self.commits = copy.deepcopy(COMMITS)
+        self.pr_files = copy.deepcopy(PR_FILES)
         self.compare = copy.deepcopy(COMPARE)
         self.review_comments = copy.deepcopy(REVIEW_COMMENTS)
         self.issue_comments = copy.deepcopy(ISSUE_COMMENTS)
@@ -171,6 +177,8 @@ class MockGitHub:
         self.run_jobs = copy.deepcopy(RUN_JOBS)
         self.check_runs = copy.deepcopy(CHECK_RUNS)
         self.annotations = copy.deepcopy(ANNOTATIONS)
+        self.rate_limit = None  # optional (code, headers_dict) to simulate rate limiting
+        self.runs_queries = []
         self.log = []
         self.gql_log = []
         self.artifact_requests = []
@@ -235,6 +243,9 @@ class MockGitHub:
             def do_GET(self):
                 if not self.authed():
                     return
+                if mock.rate_limit is not None:
+                    code, hdrs = mock.rate_limit
+                    return self.reply(code, {"message": "API rate limit exceeded"}, extra_headers=hdrs)
                 ep, q = self._endpoint()
                 if ep is None:
                     return self.reply(404)
@@ -245,6 +256,8 @@ class MockGitHub:
                     return self.reply(body=mock.reviews)
                 if ep == "pulls/5/commits":
                     return self._paged_list(mock.commits, q, ep)
+                if ep == "pulls/5/files":
+                    return self._paged_list(mock.pr_files, q, ep)
                 if ep.startswith("compare/"):
                     spec = ep[len("compare/"):]
                     data = mock.compare.get(spec)
@@ -259,7 +272,15 @@ class MockGitHub:
                 if ep == "issues/5/comments":
                     return self.reply(body=mock.issue_comments)
                 if ep == "actions/runs":
-                    return self.reply(body={"workflow_runs": mock.workflow_runs})
+                    head_sha = q.get("head_sha", [None])[0]
+                    event = q.get("event", [None])[0]
+                    mock.runs_queries.append({"head_sha": head_sha, "event": event})
+                    runs = [
+                        r for r in mock.workflow_runs
+                        if (head_sha is None or r.get("head_sha") == head_sha)
+                        and (event is None or r.get("event") == event)
+                    ]
+                    return self.reply(body={"workflow_runs": runs})
                 m = re.match(r"actions/runs/(\d+)/jobs$", ep)
                 if m:
                     return self.reply(body={"jobs": mock.run_jobs.get(int(m.group(1)), [])})
@@ -338,6 +359,14 @@ class MockGitHub:
                 ep, _ = self._endpoint()
                 mock.log.append((self.command, ep, body))
                 if ep == "pulls/5/comments":
+                    # Mirror GitHub's HTTP 422 when posting a line comment outside the diff hunks.
+                    if body.get("line") is not None:
+                        fentry = next((f for f in mock.pr_files if f["filename"] == body.get("path")), None)
+                        if fentry and fentry.get("patch"):
+                            from pr_pull.providers.github import _diff_right_lines
+                            valid_lines = _diff_right_lines(fentry["patch"])
+                            if body["line"] not in valid_lines:
+                                return self.reply(422, {"message": "Validation Failed: line could not be resolved"})
                     cid = 400 + len(mock.review_comments)
                     rec = {
                         "id": cid, "path": body["path"],
