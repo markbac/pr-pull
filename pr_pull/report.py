@@ -23,8 +23,12 @@ def thread_views(threads):
     return views
 
 
-def render(pr, files, views, iterations, analysis=None):
-    out = [f"# Pull request {pr['id']}: {pr['title']}", ""]
+def render(pr, files, views, iterations, analysis=None, provider="ado"):
+    from .providers.base import provider_meta
+    meta = provider_meta(provider) if isinstance(provider, str) else provider
+    it_word = meta["iter"]
+    iters_cap = meta["iters"].capitalize()
+    out = [f"# {meta['request_full']} {pr['id']}: {pr['title']}", ""]
     out += [
         f"- **Status:** {pr['status']}",
         f"- **Author:** {pr['author']}",
@@ -33,7 +37,7 @@ def render(pr, files, views, iterations, analysis=None):
         f"- **Target:** {pr['target']}",
         f"- **Merge status:** {pr.get('merge_status', 'unknown')}",
         "",
-        "## Reviewers",
+        f"## {meta['reviewers_label']}",
         "",
     ]
     for r in pr.get("reviewers", []):
@@ -42,7 +46,7 @@ def render(pr, files, views, iterations, analysis=None):
     out += ["", "## Description", "", pr.get("description") or "(none)", "",
             "## Changed files", ""]
     out += [f"- `{c['path']}` ({c['change']})" for c in files]
-    out += ["", "## Iterations", ""]
+    out += ["", f"## {iters_cap}", ""]
     for it in iterations:
         commit = (it.get("commit") or "")[:8]
         out.append(f"- {it['id']}: {it.get('created', '')} `{commit}` "
@@ -64,7 +68,7 @@ def render(pr, files, views, iterations, analysis=None):
                     where = f", lines {t['line']}-{t['endLine']}"
                 if t["side"] == "left":
                     where += " (old side)"
-            out += [f"#### Thread {t['id']}, {t['status']}, iteration {t['iter']}{where}", ""]
+            out += [f"#### Thread {t['id']}, {t['status']}, {it_word} {t['iter']}{where}", ""]
             for c in t["comments"]:
                 out.append(f"**{c['a']}** ({c['d']}):")
                 out.append("")
@@ -74,13 +78,13 @@ def render(pr, files, views, iterations, analysis=None):
         out += ["", "## Static analysis", ""]
         for b in analysis["builds"]:
             out.append(f"- Build {b['number'] or b['id']} ({b['pipeline']}): {b['result']}, "
-                       f"iteration {b['iter']}")
+                       f"{it_word} {b['iter']}")
         out.append("")
         located = [f for f in analysis["findings"] if f["path"]]
-        out.append(f"{len(analysis['findings'])} findings, {len(located)} in files changed by this PR.")
+        out.append(f"{len(analysis['findings'])} findings, {len(located)} in files changed by this {meta['request']}.")
         out.append("")
         for f in sorted(located, key=lambda x: (x["path"], x["line"] or 0))[:300]:
             rule = f" [{f['rule']}]" if f["rule"] else ""
             out.append(f"- `{f['path']}:{f['line'] or '?'}` {f['sev']}{rule}: {f['msg']} "
-                       f"(iteration {f['iter']})")
+                       f"({it_word} {f['iter']})")
     return "\n".join(out) + "\n"

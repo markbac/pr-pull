@@ -16,7 +16,8 @@ def write_reports(out, bundle):
     (out / "threads.json").write_text(json.dumps(bundle.get("raw_threads", bundle["threads"]), indent=2), encoding="utf-8")
     (out / "summary.md").write_text(
         render(bundle["pr"], bundle["entries"], bundle["views"], bundle["iterations"],
-               with_local(bundle.get("analysis"), bundle.get("local"))),
+               with_local(bundle.get("analysis"), bundle.get("local")),
+               provider=bundle.get("provider", "ado")),
         encoding="utf-8")
 
 
@@ -56,6 +57,7 @@ def pull(provider, pr_id, out, versions, analysis=None):
 
     bundle = {"pr": pr, "iterations": iterations, "entries": entries, "threads": threads,
               "raw_pr": provider.raw_pr(pr), "raw_threads": provider.raw_threads(threads),
+              "provider": provider.name or "ado",
               "views": thread_views(threads),
               "history": save_versions(provider, pr_id, iterations, out) if versions else None}
     if bundle["history"]:

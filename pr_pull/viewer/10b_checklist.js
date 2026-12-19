@@ -40,13 +40,13 @@ function autoHint(id){
  if(id==='build'){if(!D.analysis)return 'No analysis loaded';const fs=D.analysis.findings.filter(f=>inIter(f,latestId()));const nw=fs.filter(f=>f.status==='new').length,hi=fs.filter(f=>f.status==='new'&&f.sev==='error').length;return nw+' new finding'+(nw===1?'':'s')+(hi?', '+hi+' high severity':'')}
  if(id==='secrets'){const s=riskyFiles().filter(r=>r.secret);return s.length?'Possible secrets in '+s.map(r=>r.f.path).join(', '):'No secret-like text found in added lines (a simple scan, not a guarantee)'}
  if(id==='risk'){const n=riskyFiles().length;return n?n+' file'+(n>1?'s':'')+' flagged below':'None flagged'}
- if(id==='threads'){const n=D.threads.filter(t=>t.status==='active').length;return n+' active thread'+(n===1?'':'s')}
+ if(id==='threads'){const n=D.threads.filter(isOpenThread).length;return n+' '+prov().open_label+' thread'+(n===1?'':'s')}
  if(id==='scope'){const big=Object.entries(ch).filter(([,c])=>c.add+c.del>=300).length;return big?big+' file'+(big>1?'s':'')+' with 300+ changed lines':null}
  return null;
 }
 function checklistPanel(m){
  const left=D.files.filter(f=>revState(f)!=='yes');
- m.append(el('h3',{},'Review checklist'),el('p',{class:'mut'},'Ticks and notes are kept in this browser for this PR. Hints are automatic and only advise.'));
+ m.append(el('h3',{},'Review checklist'),el('p',{class:'mut'},'Ticks and notes are kept in this browser for this '+prov().request+'. Hints are automatic and only advise.'));
  const ul=el('ul',{class:'chk'});
  chk.items.forEach(it=>{
   const h=autoHint(it.id);
@@ -59,7 +59,7 @@ function checklistPanel(m){
  const addIt=()=>{const t=add.value.trim();if(!t)return;chk.items.push({id:'c'+Date.now(),t});saveChk();render()};
  add.onkeydown=e=>{if(e.key==='Enter')addIt()};
  m.append(el('div',{},add,el('button',{onclick:addIt},'Add'),
-  el('button',{title:'Use this list for every PR you open in this browser',onclick:()=>{try{localStorage.setItem(TPLKEY,JSON.stringify(chk.items));flash('Saved as your default checklist.')}catch(e){flash('Could not save.',true)}}},'Save as my default'),
+  el('button',{title:'Use this list for every '+prov().request+' you open in this browser',onclick:()=>{try{localStorage.setItem(TPLKEY,JSON.stringify(chk.items));flash('Saved as your default checklist.')}catch(e){flash('Could not save.',true)}}},'Save as my default'),
   el('button',{onclick:()=>{chk.items=DEFAULT_ITEMS.map(([id,t])=>({id,t}));saveChk();render()}},'Reset list')));
  const rk=riskyFiles();
  m.append(el('h4',{},'Risky areas'));
@@ -72,24 +72,24 @@ function checklistPanel(m){
 const mdc=s=>String(s==null?'':s).replace(/\|/g,'\\|').replace(/\r?\n/g,' ');
 const clip=(s,n)=>{s=String(s||'').replace(/\s+/g,' ').trim();return s.length>n?s.slice(0,n-1)+'...':s};
 function summaryMd(){
- const p=D.pr,ch=(D.stats&&D.stats.churn)||{},L=[];
+ const p=D.pr,P=prov(),ch=(D.stats&&D.stats.churn)||{},L=[];
  const rv=D.files.filter(f=>revState(f)==='yes').length;
- L.push('# Review summary: PR '+p.id+' '+p.title,'');
+ L.push('# Review summary: '+P.request+' '+p.id+' '+p.title,'');
  L.push('- Repository: '+p.repo,'- Author: '+p.author,'- Branches: '+p.source+' -> '+p.target,'- Status: '+p.status,
-  '- Iterations: '+D.iterations.length+' (reviewing up to iteration '+latestId()+')','- Date of summary: '+new Date().toISOString().slice(0,10),
+  '- '+cap(P.iters)+': '+D.iterations.length+' (reviewing up to '+P.iter+' '+latestId()+')','- Date of summary: '+new Date().toISOString().slice(0,10),
   '- Files reviewed: '+rv+' of '+D.files.length,(D.tool?'- Produced by pr_pull '+D.tool.version+' ('+D.tool.date+')':''),'');
  L.push('## Checklist','');chk.items.forEach(it=>{const h=autoHint(it.id);L.push('- ['+(chk.done[it.id]?'x':' ')+'] '+it.t+(h?' ('+h+')':''))});L.push('');
  if((chk.notes||'').trim())L.push('## Notes','',chk.notes.trim(),'');
  const rk=riskyFiles();if(rk.length){L.push('## Risky areas','');rk.forEach(r=>L.push('- '+r.f.path+': '+r.why.join(', ')));L.push('')}
- const act=D.threads.filter(t=>t.status==='active');
+ const act=D.threads.filter(isOpenThread);
  L.push('## Open comment threads ('+act.length+')','');
  act.forEach(t=>{const c=t.comments[0]||{};L.push('- '+(t.path==='(general)'?'General':t.path+(t.line?':'+t.line:''))+' (#'+t.id+', '+(c.a||'')+'): '+clip(c.t,200))});if(!act.length)L.push('- None');L.push('');
  if(drafts.length){L.push('## My draft comments ('+drafts.length+')','');drafts.forEach(d=>L.push('- '+(d.kind==='reply'?'Reply to #'+d.threadId:(d.path||'General')+(d.line?':'+d.line:''))+': '+clip(d.text,300)));L.push('')}
  if(D.analysis){const fs=D.analysis.findings.filter(f=>inIter(f,latestId())&&f.status==='new').sort((a,b)=>({error:0,warning:1,note:2}[a.sev]-({error:0,warning:1,note:2}[b.sev])));
   L.push('## New static analysis findings ('+fs.length+')','');fs.slice(0,30).forEach(f=>L.push('- '+f.sev+' '+(f.path||'(no file)')+(f.line?':'+f.line:'')+' '+(f.rule||'')+' '+clip(f.msg,160)));
   if(fs.length>30)L.push('- and '+(fs.length-30)+' more');if(!fs.length)L.push('- None');L.push('')}
- L.push('## Files','','| File | Change | Lines | Reviewed | Threads | Active |','| --- | --- | --- | --- | --- | --- |');
- D.files.forEach(f=>{const c=ch[f.path],ts=threadsFor(f.path);L.push('| '+mdc(f.path)+' | '+f.change+' | '+(c?'+'+c.add+' -'+c.del:'')+' | '+(revState(f)==='yes'?'yes':revState(f)==='stale'?'changed since':'no')+' | '+ts.length+' | '+ts.filter(t=>t.status==='active').length+' |')});
+ L.push('## Files','','| File | Change | Lines | Reviewed | Threads | '+cap(P.open_label)+' |','| --- | --- | --- | --- | --- | --- |');
+ D.files.forEach(f=>{const c=ch[f.path],ts=threadsFor(f.path);L.push('| '+mdc(f.path)+' | '+f.change+' | '+(c?'+'+c.add+' -'+c.del:'')+' | '+(revState(f)==='yes'?'yes':revState(f)==='stale'?'changed since':'no')+' | '+ts.length+' | '+ts.filter(isOpenThread).length+' |')});
  return L.join('\n')+'\n';
 }
 function downloadSummary(){

@@ -13,7 +13,7 @@ async function call(path,body){
 }
 function describe(d){
  if(d.kind==='reply'){const t=D.threads.find(x=>x.id===d.threadId);return 'Reply to thread #'+d.threadId+(t?' on '+t.path+(t.line?' line '+t.line:''):'')+(d.status?', set status: '+d.status:'')}
- return d.path?'New comment on '+d.path+(d.line?' line '+d.line+(d.endLine?'-'+d.endLine:''):' (whole file)')+' ('+itLabel(d.iter)+')':'New general comment on the PR';
+ return d.path?'New comment on '+d.path+(d.line?' line '+d.line+(d.endLine?'-'+d.endLine:''):' (whole file)')+' ('+itLabel(d.iter)+')':'New general comment on the '+prov().request;
 }
 function fillSelects(){
  if($('#cat')){const n=new Map();D.analysis.findings.forEach(f=>n.set(cat(f),(n.get(cat(f))||0)+1));if(!n.has(st.anf.cat))st.anf.cat='all';$('#cat').replaceChildren(el('option',{value:'all'},'All categories'),...[...n].sort().map(([c,k])=>el('option',{value:c},c+' ('+k+')')))}
@@ -72,17 +72,21 @@ function watchInit(){
  watchSet(on);
 }
 function livePanel(m){
+ const P=prov();
  if(!D.live.hasWriteToken){
-  const tok=el('input',{type:'password',placeholder:'Write token',style:'width:320px',autocomplete:'off'});
+  const tok=el('input',{type:'password',placeholder:(P.separate_write_token?'Write token':'Access token'),style:'width:320px',autocomplete:'off'});
   const rem=el('input',{type:'checkbox'});
-  m.append(el('div',{class:'ed'},el('p',{},'Posting needs a token with Code (Read & write). It is sent only to your own ADO server, via this local page.'),tok,' ',el('label',{},rem,' Remember on this computer'),' ',
+  const hint=P.separate_write_token
+   ?'Posting needs a token with write access. It is sent only to your '+P.label+' server, via this local page.'
+   :'Posting needs an access token for '+P.label+'. It is sent only to '+P.label+', via this local page.';
+  m.append(el('div',{class:'ed'},el('p',{},hint),tok,' ',el('label',{},rem,' Remember on this computer'),' ',
    el('button',{onclick:async()=>{try{await call('/api/token',{token:tok.value,remember:rem.checked});D.live.hasWriteToken=true;flash('Token accepted.');render()}catch(e){flash(e.message,true)}}},'Use token')));
   return;
  }
  m.append(el('button',{class:'primary',onclick:()=>confirmPost(m)},'Review and post '+drafts.length+' to #'+D.pr.id),el('button',{onclick:()=>{D.live.hasWriteToken=false;render()}},'Use a different token'));
 }
 function confirmPost(m){
- const box=el('div',{class:'draft'},el('b',{},'About to post to #'+D.pr.id+' ('+D.pr.repo+') as the owner of the write token:'),
+ const box=el('div',{class:'draft'},el('b',{},'About to post to #'+D.pr.id+' ('+D.pr.repo+') as the owner of the '+(prov().separate_write_token?'write ':'')+'token:'),
   el('ol',{},drafts.map(d=>el('li',{},describe(d),d.text?el('div',{class:'ct'},d.text):null))),
   el('button',{class:'primary',onclick:doPost},'Post now'),el('button',{onclick:render},'Cancel'));
  m.append(box);box.scrollIntoView();

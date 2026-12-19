@@ -3,7 +3,7 @@ import json
 import sys
 from pathlib import Path
 
-from .providers import PostError, as_provider, open_provider, provider_class_for, target_info
+from .providers import PostError, as_provider, open_provider, provider_class_for, provider_meta, target_info
 
 
 STATUSES = {"active", "fixed", "wontFix", "closed", "byDesign", "pending"}
@@ -46,7 +46,8 @@ def check_draft(d, statuses=None, *, string_thread_ids=False):
     return None
 
 
-def describe_draft(d, threads, *, supports_tracking_id=True):
+def describe_draft(d, threads, *, supports_tracking_id=True, provider="ado"):
+    meta = provider_meta(provider) if isinstance(provider, str) else provider
     text = (d.get("text") or "").strip()
     quoted = "\n".join("      > " + line for line in text.splitlines()) if text else ""
     if d["kind"] == "reply":
@@ -61,10 +62,10 @@ def describe_draft(d, threads, *, supports_tracking_id=True):
     if d.get("path"):
         line, end = d.get("line"), d.get("endLine")
         spot = "" if not line else (f" lines {line}-{end}" if end else f" line {line}")
-        where = f"{d['path']}{spot or ' (whole file)'} (iteration {d['iter']})"
+        where = f"{d['path']}{spot or ' (whole file)'} ({meta['iter']} {d['iter']})"
     else:
-        where = "the PR (general)"
-    warn = "" if (not supports_tracking_id or d.get("tid") or not d.get("path")) else "  [no tracking id: may show detached in ADO]"
+        where = f"the {meta['request']} (general)"
+    warn = "" if (not supports_tracking_id or d.get("tid") or not d.get("path")) else "  [no tracking id: comment may appear detached]"
     return f"New comment on {where}{warn}\n{quoted}"
 
 
@@ -104,9 +105,9 @@ def post_main(args, target, base_repo=None):
     if missing:
         sys.exit(f"Thread(s) not found on this PR: {missing}")
 
-    print(f"\nAbout to post to PR {pr_id} ({provider.repo_label}), as the owner of the write token:\n")
+    print(f"\nAbout to post to {provider_meta(provider.name)['request']} {pr_id} ({provider.repo_label}), as the owner of the token:\n")
     for n, d in enumerate(pending, 1):
-        print(f"{n}. {describe_draft(d, threads, supports_tracking_id=provider.supports_tracking_id)}\n")
+        print(f"{n}. {describe_draft(d, threads, supports_tracking_id=provider.supports_tracking_id, provider=provider.name)}\n")
     if input(f"Post these {len(pending)} item(s)? Type 'yes' to continue: ").strip().lower() != "yes":
         sys.exit("Cancelled. Nothing was posted.")
 

@@ -17,10 +17,10 @@ function render(){
  const vis=visibleFiles();
  vis.forEach(i=>{
   const f=D.files[i],[dir,name]=splitPath(f.path);
-  const nf=D.analysis?findingsFor(f.path,latestId()).filter(sevOk).length:0,n=threadsFor(f.path).length,act=threadsFor(f.path).filter(t=>t.status==='active').length,rs=revState(f);
+  const nf=D.analysis?findingsFor(f.path,latestId()).filter(sevOk).length:0,n=threadsFor(f.path).length,act=threadsFor(f.path).filter(isOpenThread).length,rs=revState(f);
   nav.append(el('div',{class:'nv'+(i===st.file?' sel':''),onclick:()=>{st.file=i;st.tab='diff';render()}},
    el('input',{type:'checkbox',class:'rvc',title:'Tick when you have reviewed this file',...(rs==='yes'?{checked:''}:{}),onclick:e=>{e.stopPropagation();toggleRev(f)}}),
-   el('span',{class:'bg'},n?el('span',{class:'badge',title:act+' active of '+n+' comment threads'},'💬'+act+'/'+n):null,nf?el('span',{class:'badge',title:nf+' static analysis findings'},nf+'⚠'):null,
+   el('span',{class:'bg'},n?el('span',{class:'badge',title:act+' '+prov().open_label+' of '+n+' comment threads'},'💬'+act+'/'+n):null,nf?el('span',{class:'badge',title:nf+' static analysis findings'},nf+'⚠'):null,
     rs==='yes'?el('span',{class:'rev',title:'Reviewed'},'✔'):rs==='stale'?el('span',{class:'stale',title:'Changed since you reviewed it'},'↻'):null),
    el('div',{class:'fn'},el('span',{class:'kind '+f.change,title:f.change},f.change==='add'?'A':f.change==='delete'?'D':'M'),name),
    el('div',{class:'dir'},dir||'/')));
@@ -48,8 +48,8 @@ function render(){
  const sc=D.stats&&D.stats.churn&&D.stats.churn[f.path],sx=D.stats&&D.stats.complexity&&D.stats.complexity[f.path],sg=D.stats&&D.stats.git&&D.stats.git.files[f.path];
  const pill=(t,title)=>el('span',{class:'pill',title},t);
  m.append(el('h3',{style:'margin-top:4px'},name,el('span',{class:'mut',style:'font-weight:400'},'  '+dir)),
-  el('div',{class:'meta'},pill(st.tab==='diff'?itLabel(st.from)+' → '+itLabel(st.to):'This PR and the target branch'),
-   ...(sc?[pill(sgn(sc.add,sc.del)+' lines','Whitespace ignored'),pill('rework '+sc.rework,'Lines changed again after the iteration that first touched the file')]:[]),
+  el('div',{class:'meta'},pill(st.tab==='diff'?itLabel(st.from)+' → '+itLabel(st.to):'This '+prov().request+' and the target branch'),
+   ...(sc?[pill(sgn(sc.add,sc.del)+' lines','Whitespace ignored'),pill('rework '+sc.rework,'Lines changed again after the '+prov().iter+' that first touched the file')]:[]),
    ...(sx?[pill(sx.functions+' functions, max complexity '+sx.maxCc,'Approximate cyclomatic complexity')]:[]),
    ...(sg?[pill(sg.commits+' commits by '+sg.authors+' on '+D.stats.git.branch,'In the last '+D.stats.git.days+' days')]:[])));
  if(st.tab==='hist'){historyView(m,f);return}
@@ -61,7 +61,7 @@ function render(){
  if(D.analysis){
   const fl=findingsFor(f.path,st.to).filter(sevOk).sort((x,y)=>x.line-y.line),it=anIter(st.to);
   const c=s=>fl.filter(x=>x.sev===s).length;
-  m.append(el('details',{style:'margin-top:14px',...(fl.length&&fl.length<=5?{open:''}:{})},el('summary',{},el('b',{},'Static analysis: '+fl.length+' finding'+(fl.length===1?'':'s')+' in this file'),el('span',{class:'mut'},fl.length?' ('+c('error')+' high, '+c('warning')+' medium, '+c('note')+' low) · '+(it==null?'':itLabel(it)+' build'):(it==null?' · no build matches this iteration':' · none match the current filters'))),...fl.slice(0,100).map(x=>el('div',{},el('span',{class:'mut'},'line '+x.line),findingBlock(x,true)))));
+  m.append(el('details',{style:'margin-top:14px',...(fl.length&&fl.length<=5?{open:''}:{})},el('summary',{},el('b',{},'Static analysis: '+fl.length+' finding'+(fl.length===1?'':'s')+' in this file'),el('span',{class:'mut'},fl.length?' ('+c('error')+' high, '+c('warning')+' medium, '+c('note')+' low) · '+(it==null?'':itLabel(it)+' build'):(it==null?' · no build matches this '+prov().iter:' · none match the current filters'))),...fl.slice(0,100).map(x=>el('div',{},el('span',{class:'mut'},'line '+x.line),findingBlock(x,true)))));
  }
  const fr=document.getElementById('focus-row');if(fr){fr.scrollIntoView({block:'center'});fr.classList.add('rowflash')}
  const ts=threadsFor(f.path);
@@ -69,15 +69,17 @@ function render(){
  ts.forEach(t=>m.append(commentBlock(t,false),el('button',{onclick:()=>jump(t)},'Show in diff')));
 }
 function init(){
- document.title='PR '+D.pr.id+' review';
+ const P=prov();
+ document.title=P.request+' '+D.pr.id+' review';
+ if($('#help-search'))$('#help-search').textContent='search the '+P.request;
  $('#title').textContent='#'+D.pr.id+' '+D.pr.title;
  $('#sub').textContent=D.pr.status+' · '+D.pr.author+' · '+D.pr.source+' → '+D.pr.target+(D.tool?' · pr_pull v'+D.tool.version+' ('+D.tool.date+')':'');
  const lat=()=>latestId(),prevId=()=>D.iterations.length>1?D.iterations[D.iterations.length-2].id:0;
  const chip=(id,label,title)=>el('label',{class:'chip',title},el('input',{type:'checkbox',id}),label);
  $('#bar').append(
   el('div',{class:'cmp',id:'cmp'},el('span',{class:'gl'},'Compare'),el('select',{id:'from'}),'→',el('select',{id:'to'}),
-   el('button',{onclick:()=>{st.from=0;st.to=lat();render()},title:'Original code against the latest iteration'},'Whole PR'),
-   el('button',{onclick:()=>{st.from=prevId();st.to=lat();render()},title:'Only what the latest iteration changed'},'Latest iteration')),
+   el('button',{onclick:()=>{st.from=0;st.to=lat();render()},title:'Original code against the latest '+P.iter},'Whole '+P.request),
+   el('button',{onclick:()=>{st.from=prevId();st.to=lat();render()},title:'Only what the latest '+P.iter+' changed'},'Latest '+P.iter)),
   el('div',{class:'chips'},
    chip('split',' Side by side','Two columns, or one column of +/- lines'),
    chip('ws',' Ignore whitespace','Hide changes that only affect spacing, blank lines and line endings'),
@@ -90,11 +92,11 @@ function init(){
     el('label',{},'Placement ',el('select',{id:'an',title:'Where to place findings in the diff'},[['changed','on changed lines'],['all','on all lines'],['off','nowhere']].map(([v,l])=>el('option',{value:v},l)))),
     el('label',{},'Severity ',el('select',{id:'sev'},[['error','High'],['warning','High and medium'],['all','All incl. low']].map(([v,l])=>el('option',{value:v},l)))),
     el('label',{},'Category ',el('select',{id:'cat'})),
-    ...(hasStatus()?[el('label',{},'Status ',el('select',{id:'show',title:'New in this PR, changed, or already there'},SHOW.map(([v,l])=>el('option',{value:v},l))))]:[]))):
-   el('span',{class:'mut',title:'The PAT needs Build (Read), or the PR has no builds'},'No static analysis'));
+    ...(hasStatus()?[el('label',{},'Status ',el('select',{id:'show',title:'New in this '+P.request+', changed, or already there'},SHOW().map(([v,l])=>el('option',{value:v},l))))]:[]))):
+   el('span',{class:'mut',title:'No static analysis builds were found, or the token lacks build read access'},'No static analysis'));
  const am=$('#bar details.menu');if(am)$('#hacts').prepend(am);
- $('#hacts').append(...[D.live?el('label',{class:'chip',title:'Every minute, check the server for new pushes, comments and votes and offer to pull them'},el('input',{type:'checkbox',id:'watch'}),' Watch server'):null,
-  D.live?el('button',{onclick:refreshNow,title:'Pull any new pushes, comments, votes and builds from the server now'},'Pull updates'):null,
+ $('#hacts').append(...[D.live?el('label',{class:'chip',title:'Every minute, check the server for new pushes, comments and '+P.changes_label+' and offer to pull them'},el('input',{type:'checkbox',id:'watch'}),' Watch server'):null,
+  D.live?el('button',{onclick:refreshNow,title:'Pull any new pushes, comments, '+P.changes_label+' and builds from the server now'},'Pull updates'):null,
   el('button',{onclick:()=>$('#help').classList.toggle('on'),title:'Keyboard shortcuts'},'?'),D.live?el('button',{class:'danger',onclick:quit},'Quit server'):null].filter(Boolean));
  document.addEventListener('click',e=>document.querySelectorAll('details.menu[open]').forEach(d=>{if(!d.contains(e.target))d.removeAttribute('open')}));
  prepAnalysis();

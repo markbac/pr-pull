@@ -4,7 +4,7 @@ function overview(m){
  const p=D.pr,S=D.stats||{},ch=S.churn||{},cx=S.complexity||{},git=S.git&&S.git.files||{};
  m.append(el('h2',{},'#'+p.id+' '+p.title),
   el('div',{class:'mut'},p.status+' · '+p.author+' · '+p.source+' → '+p.target+' · repo '+p.repo));
- if(p.reviewers&&p.reviewers.length)m.append(el('p',{},el('b',{},'Reviewers: '),p.reviewers.map(r=>r.n+(r.req?' (required)':'')+': '+r.vote).join(' · ')));
+ if(p.reviewers&&p.reviewers.length)m.append(el('p',{},el('b',{},prov().reviewers_label+': '),p.reviewers.map(r=>r.n+(r.req?' (required)':'')+': '+r.vote).join(' · ')));
  m.append(el('p',{style:'white-space:pre-wrap'},p.description||'(no description)'));
  reviewPanels(m);
  checklistPanel(m);
@@ -12,8 +12,8 @@ function overview(m){
  if(D.analysis){
   const it=latestId(),fs=D.analysis.findings.filter(f=>inIter(f,it)),c=k=>fs.filter(f=>f.sev===k).length;
   const cats=new Map();fs.forEach(f=>{const k=cat(f);const e=cats.get(k)||{all:0,nw:0};e.all++;if(f.status==='new')e.nw++;cats.set(k,e)});
-  m.append(el('h3',{},'Static analysis, latest iteration'),el('p',{},fs.length+' findings ('+c('error')+' high, '+c('warning')+' medium, '+c('note')+' low), '+fs.filter(f=>f.status==='new').length+' new in this PR. '),
-   cats.size?tbl(['Category','Findings','New in this PR'],[...cats].sort().map(([k,e])=>el('tr',{},el('td',{},k),el('td',{},String(e.all)),el('td',{},String(e.nw))))):null,
+  m.append(el('h3',{},'Static analysis, latest '+prov().iter),el('p',{},fs.length+' findings ('+c('error')+' high, '+c('warning')+' medium, '+c('note')+' low), '+fs.filter(f=>f.status==='new').length+' new in this '+prov().request+'. '),
+   cats.size?tbl(['Category','Findings','New in this '+prov().request],[...cats].sort().map(([k,e])=>el('tr',{},el('td',{},k),el('td',{},String(e.all)),el('td',{},String(e.nw))))):null,
    el('button',{onclick:()=>{st.file=-3;render()}},'Open the Analysis page'));
  }
  if(files.length){
@@ -26,21 +26,21 @@ function overview(m){
     el('td',{},String(c.rework)),
     el('td',{},g?String(g.commits):'n/a'),el('td',{},g?String(g.authors):''),el('td',{},g?g.last:''));
   });
-  m.append(el('h3',{},'Churn per file'),el('p',{class:'mut'},'Lines added and removed against the previous iteration (iteration 1 is against the original). Rework is the total changed after iteration 1. The last three columns are commits, authors and last change on '+p.target+(S.git?' in the last '+S.git.days+' days':' (not available)')+'.'),
-   tbl(['File','Total',...ids.map(i=>'Iter '+i),['Rework','Lines changed again after the iteration that first touched the file'],['Commits','Commits to this file on the target branch'],'Authors','Last'],rows));
+  m.append(el('h3',{},'Churn per file'),el('p',{class:'mut'},'Lines added and removed against the previous '+prov().iter+' ('+prov().iter+' 1 is against the original). Rework is the total changed after '+prov().iter+' 1. The last three columns are commits, authors and last change on '+p.target+(S.git?' in the last '+S.git.days+' days':' (not available)')+'.'),
+   tbl(['File','Total',...ids.map(i=>prov().iter_short+' '+i),['Rework','Lines changed again after the '+prov().iter+' that first touched the file'],['Commits','Commits to this file on the target branch'],'Authors','Last'],rows));
  }
  const cf=Object.keys(cx);
  if(cf.length)m.append(el('h3',{},'Complexity (approximate)'),el('p',{class:'mut'},'Cyclomatic complexity estimated from decision points. In brackets is the value in the original, if the function already existed.'),
   tbl(['File','Functions','Longest','Max complexity','Most complex functions'],cf.sort((x,y)=>cx[y].maxCc-cx[x].maxCc).map(f=>el('tr',{},el('td',{},f),el('td',{},cx[f].functions+(cx[f].was!==cx[f].functions?' (was '+cx[f].was+')':'')),el('td',{},cx[f].maxLen+' lines'),el('td',{},String(cx[f].maxCc)),
    el('td',{},cx[f].top.map(t=>t.name+' '+t.cc+(t.was!=null&&t.was!==t.cc?' ('+t.was+')':'')).join(', '))))));
- m.append(el('h3',{},'Iterations'),
+ m.append(el('h3',{},cap(prov().iters)),
   el('table',{class:'it'},el('tr',{},['#','Date','Commit','Description'].map(h=>el('th',{},h))),
    D.iterations.map(i=>el('tr',{},el('td',{},String(i.id)),el('td',{},i.date),el('td',{},i.commit),el('td',{},i.desc)))));
  const g=D.threads.filter(t=>t.path==='(general)');
  m.append(el('h3',{},'General comments ('+g.length+')'),g.map(t=>commentBlock(t,false)),
   drafts.filter(d=>d.kind==='new'&&!d.path).map(d=>draftView(d,false)),
   el('h3',{},'New general comment'),
-  editor({placeholder:'Comment on the PR as a whole',onAdd:text=>addDraft({kind:'new',path:null,text})}));
+  editor({placeholder:'Comment on the '+prov().request+' as a whole',onAdd:text=>addDraft({kind:'new',path:null,text})}));
 }
 function draftsView(m){
  m.append(el('h3',{},'Drafts ('+drafts.length+')'));

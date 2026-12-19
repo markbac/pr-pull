@@ -46,16 +46,16 @@ function structural(){
   const c=ch[f.path],x=cx[f.path];
   if(f.binary)return;
   if(c&&f.change==='edit'&&c.add===0&&c.del===0&&contentAt(f,0)!==contentAt(f,L))
-   out.push({kind:'format',path:f.path,line:null,title:'Formatting-only change',text:'This file only has formatting changes (spacing, blank lines or line breaks). Could it be left out of this PR so the history and blame stay clean?'});
+   out.push({kind:'format',path:f.path,line:null,title:'Formatting-only change',text:'This file only has formatting changes (spacing, blank lines or line breaks). Could it be left out of this '+prov().request+' so the history and blame stay clean?'});
   if(x)(x.top||[]).forEach(t=>{if(t.cc>=15&&(t.was==null||t.cc>t.was))out.push({kind:'complexity',path:f.path,line:null,title:'Complex function',text:t.name+'() has a cyclomatic complexity of '+t.cc+(t.was!=null?' (it was '+t.was+')':'')+'. Could it be split up, and is every branch covered by a test?'})});
-  if(c&&c.rework>=40)out.push({kind:'rework',path:f.path,line:null,title:'Heavily reworked',text:'About '+c.rework+' lines in this file were changed again after the iteration that first touched them. Has the latest iteration been checked against the earlier comments?'});
+  if(c&&c.rework>=40)out.push({kind:'rework',path:f.path,line:null,title:'Heavily reworked',text:'About '+c.rework+' lines in this file were changed again after the '+prov().iter+' that first touched them. Has the latest '+prov().iter+' been checked against the earlier comments?'});
   if(/\.(h|hpp)$/i.test(f.path)&&f.change==='edit'){
    const a=contentAt(f,0),b=contentAt(f,L);
    if(a!=null&&b!=null&&lines(a).length*lines(b).length<4e6&&diff(lines(a),lines(b),true).some(o=>o.t!==' '&&PROTO.test(o.s)))
     out.push({kind:'api',path:f.path,line:null,title:'Public declaration changed',text:'A function declaration in this header changed. Have all callers, the documentation and any other targets that include it been checked?'});
   }
  });
- D.threads.filter(t=>t.status==='active'&&t.path!=='(general)'&&t.line&&t.side!=='left'&&t.iter<L).forEach(t=>{
+ D.threads.filter(t=>isOpenThread(t)&&t.path!=='(general)'&&t.line&&t.side!=='left'&&t.iter<L).forEach(t=>{
   const f=D.files.find(x=>x.path===t.path);if(!f||f.binary)return;
   const a=contentAt(f,t.iter),b=contentAt(f,L);if(a==null||b==null)return;
   const la=lines(a),lb=lines(b);if(la.length*lb.length>=4e6)return;
@@ -64,9 +64,9 @@ function structural(){
  });
  const codeRe=/\.(c|h|cc|cpp|hpp|py|js|ts|java|cs|go|rs)$/i,testRe=/(^|[\/_.-])(tests?|unittests?|spec)([\/_.-]|$)/i;
  const code=D.files.filter(f=>codeRe.test(f.path)&&!testRe.test(f.path)),tests=D.files.filter(f=>testRe.test(f.path));
- if(code.length&&!tests.length)out.push({kind:'tests',path:null,line:null,title:'No tests changed',text:'No test files changed in this PR. Is the new behaviour covered somewhere, or is a test worth adding?'});
+ if(code.length&&!tests.length)out.push({kind:'tests',path:null,line:null,title:'No tests changed',text:'No test files changed in this '+prov().request+'. Is the new behaviour covered somewhere, or is a test worth adding?'});
  const lines2=Object.values(ch).reduce((n,c)=>n+c.add+c.del,0);
- if(lines2>1000)out.push({kind:'size',path:null,line:null,title:'Large PR',text:'This PR changes about '+lines2+' lines. Could it be split into smaller reviews, or reviewed in stages?'});
+ if(lines2>1000)out.push({kind:'size',path:null,line:null,title:'Large '+prov().request,text:'This '+prov().request+' changes about '+lines2+' lines. Could it be split into smaller reviews, or reviewed in stages?'});
  return out;
 }
 let sugCache=null;
@@ -98,19 +98,20 @@ function sugCard(s){
    gone?el('button',{onclick:()=>{delete sug.dismissed[s.id];saveSug();render()}},'Restore'):done?null:el('button',{onclick:()=>{sug.dismissed[s.id]=1;saveSug();render()}},'Dismiss')));
 }
 const SUG_KINDS={todo:'Unfinished markers',hardcoded:'Hard-coded addresses',commented:'Commented-out code',debug:'Debug output',alloc:'Dynamic allocation',format:'Formatting-only changes',complexity:'Complex functions',rework:'Heavily reworked files',api:'Public declarations',thread:'Comments possibly not addressed',tests:'Missing tests',size:'PR size'};
+const sugKindLabel=k=>k==='size'?prov().request+' size':(SUG_KINDS[k]||k);
 let sugKind='all',sugShowDone=false;
 function suggestView(m){
  m.append(el('h2',{},'Suggested comments'),
-  el('p',{class:'mut'},'Rule-based hints from the code in this PR (added lines, complexity, churn and open threads). Nothing is sent anywhere. They are prompts to look, not verdicts: edit the wording, then add to drafts, or dismiss.'));
+  el('p',{class:'mut'},'Rule-based hints from the code in this '+prov().request+' (added lines, complexity, churn and open threads). Nothing is sent anywhere. They are prompts to look, not verdicts: edit the wording, then add to drafts, or dismiss.'));
  const all=sugAll(),shown=all.filter(s=>(sugKind==='all'||s.kind===sugKind)&&(sugShowDone||(!sug.dismissed[s.id]&&!sug.added[s.id])));
  const kinds=[...new Set(all.map(s=>s.kind))];
- const sel=el('select',{onchange:e=>{sugKind=e.target.value;render()}},el('option',{value:'all'},'All kinds ('+all.length+')'),...kinds.map(k=>el('option',{value:k,...(k===sugKind?{selected:''}:{})},(SUG_KINDS[k]||k)+' ('+all.filter(s=>s.kind===k).length+')')));
+ const sel=el('select',{onchange:e=>{sugKind=e.target.value;render()}},el('option',{value:'all'},'All kinds ('+all.length+')'),...kinds.map(k=>el('option',{value:k,...(k===sugKind?{selected:''}:{})},sugKindLabel(k)+' ('+all.filter(s=>s.kind===k).length+')')));
  const cb=el('input',{type:'checkbox',...(sugShowDone?{checked:''}:{}),onchange:e=>{sugShowDone=e.target.checked;render()}});
  m.append(el('div',{class:'filters'},el('label',{},'Show ',sel),el('label',{},cb,' Include dismissed and added'),el('span',{class:'mut'},sugOpen().length+' open')));
- if(!shown.length)m.append(el('p',{},all.length?'Nothing left to look at here.':'Nothing to suggest for this PR.'));
+ if(!shown.length)m.append(el('p',{},all.length?'Nothing left to look at here.':'Nothing to suggest for this '+prov().request+'.'));
  let cur=null;
  shown.sort((a,b)=>(a.path||'').localeCompare(b.path||'')||(a.line||0)-(b.line||0)).forEach(s=>{
-  const key=s.path||'Whole PR';
+  const key=s.path||'Whole '+prov().request;
   if(key!==cur){cur=key;m.append(el('h4',{class:'fh'},key))}
   m.append(sugCard(s));
  });
