@@ -82,6 +82,11 @@ rules:
         with self.assertRaises(analysis_config.AnalysisConfigError):
             analysis_config.parse_config_text(invalid, source="bad.json")
 
+        # Unknown top-level section error mentions cstdcheck alongside providers.
+        with self.assertRaises(analysis_config.AnalysisConfigError) as ctx:
+            analysis_config.parse_config_text(json.dumps({"bogus": {}}), source="bad.json")
+        self.assertIn("cstdcheck", str(ctx.exception))
+
 
 class RuleEngineAndDiffStatus(unittest.TestCase):
     def test_rules_waivers_exclusions_and_new_vs_unchanged_status(self):
@@ -123,6 +128,22 @@ class RuleEngineAndDiffStatus(unittest.TestCase):
         self.assertEqual(len(braces), 1)
         self.assertEqual(braces[0]["status"], "unchanged")
         self.assertEqual(braces[0]["tool"], "cstdcheck")
+
+    def test_oversized_c_file_is_skipped_with_warning(self):
+        big_c = "int x;\n" * 100
+        small_c = "int y;\n"
+        history = {
+            "/src/generated.c": [(1, big_c.encode())],
+            "/src/small.c": [(1, small_c.encode())],
+        }
+        iters = [make_iter(id=1, commit="1" * 40)]
+        cfg = cstdcheck.Config()
+        warnings = []
+        with um.patch.object(cstdcheck, "MAX_FILE_BYTES", 100):
+            findings = cstdcheck.run_on_history(history, iters, cfg, warnings=warnings)
+        self.assertFalse(any(f["path"] == "/src/generated.c" for f in findings))
+        self.assertTrue(any(f["path"] == "/src/small.c" for f in findings))
+        self.assertTrue(any("/src/generated.c" in w and "exceeds" in w for w in warnings))
 
 
 class MatchingHeaderFetch(unittest.TestCase):
@@ -266,10 +287,44 @@ class DiscoveryAndServeTrigger(unittest.TestCase):
                 data2 = json.loads(body2)
                 cstd_findings2 = [f for f in data2["analysis"]["findings"] if f["tool"] == "cstdcheck"]
                 self.assertEqual(len(cstd_findings2), len(cstd_findings))
+
+                # Unexpected checker exception returns a clean 400 error rather than crashing.
+                with um.patch.object(cstdcheck, "check_source", side_effect=RuntimeError("boom")):
+                    code3, body3 = req("/api/cstdcheck", headers={"X-Token": state.token})
+                self.assertEqual(code3, 400)
+                self.assertIn("cstdcheck skipped", json.loads(body3)["error"])
         finally:
             if httpd is not None:
                 httpd.shutdown()
                 httpd.server_close()
+            mock.stop()
+
+    def test_repo_opt_out_sets_disabled_and_checker_exception_never_aborts_pull(self):
+        mock = MockGitHub().start()
+        try:
+            prov, pr_num = make_github_provider(mock)
+            with isolated_settings(), tempfile.TemporaryDirectory() as tmp:
+                # 1. Repo disables cstdcheck via /.pr_pull.json -> live.cstdcheck.disabled is set.
+                out1 = Path(tmp) / "p1"
+                opt_out = json.dumps({"cstdcheck": False}).encode()
+                with um.patch.dict(mock.files, {(SHA["base"], ".pr_pull.json"): opt_out}):
+                    b1 = pull_mod.pull(prov, pr_num, out1, True, None, cstdcheck_opts={"enabled": True})
+                self.assertFalse(b1["cstdcheck"]["ran"])
+                self.assertIn("/.pr_pull.json", b1["cstdcheck"]["disabled"])
+                st = server.State(prov, pr_num, out1, b1, analysis=None)
+                self.assertIn("/.pr_pull.json", st.data()["live"]["cstdcheck"]["disabled"])
+
+                # 2. Checker exception during pull does NOT abort report generation.
+                out2 = Path(tmp) / "p2"
+                err = io.StringIO()
+                with um.patch.object(cstdcheck, "check_source", side_effect=RuntimeError("parser boom")), \
+                        contextlib.redirect_stderr(err):
+                    b2 = pull_mod.pull(prov, pr_num, out2, True, None, cstdcheck_opts={"enabled": True})
+                self.assertFalse(b2["cstdcheck"]["ran"])
+                self.assertIn("cstdcheck skipped", err.getvalue())
+                self.assertTrue((out2 / "summary.md").exists())
+                self.assertTrue((out2 / "pr.json").exists())
+        finally:
             mock.stop()
 
 
@@ -295,6 +350,24 @@ class CliFlags(unittest.TestCase):
                 with self.assertRaises(SystemExit) as ctx:
                     cli.main()
                 self.assertEqual(ctx.exception.code, 2)
+
+    def test_cli_cstdcheck_implies_versions_without_explicit_flag(self):
+        mock = MockGitHub().start()
+        try:
+            prov, pr_num = make_github_provider(mock)
+            with isolated_settings(), tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp) / "out"
+                with um.patch.object(sys, "argv", [
+                    "pr_pull", mock.pr_url, "--cstdcheck", "--no-analysis", "--no-update-check", "-o", str(out)
+                ]), um.patch.object(cli, "open_provider", return_value=(prov, pr_num)), \
+                        contextlib.redirect_stdout(io.StringIO()), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    cli.main()
+                summary = (out / "summary.md").read_text(encoding="utf-8")
+                self.assertIn("[file-header]", summary)
+                self.assertTrue((out / "versions" / "base" / "a.c").exists())
+        finally:
+            mock.stop()
 
 
 if __name__ == "__main__":

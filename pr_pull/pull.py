@@ -22,10 +22,12 @@ def combined_local(bundle):
 def run_cstdcheck(provider, pr, iterations, history, *, cstdcheck_opts=None, force=False):
     """Discover cstdcheck config and run when opted in or explicitly triggered.
 
-    Returns {'available': bool, 'ran': bool, 'source': str | None, 'findings': list, 'warnings': list}.
+    Returns {'available': bool, 'ran': bool, 'source': str | None, 'disabled': str | None,
+             'findings': list, 'warnings': list, 'error': str | None}.
     """
     available = cstdcheck.has_c_files(history)
-    state = {"available": available, "ran": False, "source": None, "findings": [], "warnings": []}
+    state = {"available": available, "ran": False, "source": None, "disabled": None,
+             "findings": [], "warnings": [], "error": None}
     if not available:
         return state
     opts = cstdcheck_opts or {}
@@ -45,16 +47,37 @@ def run_cstdcheck(provider, pr, iterations, history, *, cstdcheck_opts=None, for
             raise
         print(f"  cstdcheck config error ({e}); skipping cstdcheck", file=sys.stderr)
         state["warnings"].append(str(e))
+        state["error"] = str(e)
+        return state
+    except Exception as e:  # extras only: never abort the PR pull on unexpected config/provider errors
+        msg = f"cstdcheck skipped: {e!r}"
+        print(f"  {msg}", file=sys.stderr)
+        state["warnings"].append(msg)
+        state["error"] = msg
         return state
     for w in warnings:
         print(f"  note: {w}", file=sys.stderr)
-    state["warnings"] = warnings
+    state["warnings"] = list(warnings)
     if cfg is None:
+        if source is not None:
+            state["source"] = source
+            state["disabled"] = source
         return state
-    findings = cstdcheck.run_on_history(
-        history, iterations, cfg, provider=provider, head_commit=head_commit,
-        source_label=f"cstdcheck ({source})",
-    )
+    run_warnings = []
+    try:
+        findings = cstdcheck.run_on_history(
+            history, iterations, cfg, provider=provider, head_commit=head_commit,
+            source_label=f"cstdcheck ({source})", warnings=run_warnings,
+        )
+    except Exception as e:  # extras only: a parser bug must not abort the pull or refresh
+        msg = f"cstdcheck skipped: {e!r}"
+        print(f"  {msg}", file=sys.stderr)
+        state["warnings"].append(msg)
+        state["error"] = msg
+        return state
+    for w in run_warnings:
+        print(f"  note: {w}", file=sys.stderr)
+    state["warnings"].extend(run_warnings)
     state.update(ran=True, source=source, findings=findings)
     return state
 

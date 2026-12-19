@@ -26,6 +26,7 @@ from .analysis import finding as make_finding
 ERROR, WARNING = "error", "warning"
 YAML_FILENAMES = (".cstdcheck.yml", ".cstdcheck.yaml")
 MAX_FETCH_HEADERS = 40
+MAX_FILE_BYTES = 512 * 1024  # skip very large generated/vendored C files
 
 PUBLIC_FUNC = r"[A-Za-z][A-Za-z0-9]*_[A-Z][A-Za-z0-9]*"
 
@@ -1823,7 +1824,7 @@ def _fetch_matching_headers(provider, commit: str, c_sources: list[Source],
                     raw = provider.read_file(cand, commit)
                 except Exception:
                     continue
-                if raw is None or b"\0" in raw:
+                if raw is None or b"\0" in raw or len(raw) > MAX_FILE_BYTES:
                     continue
                 fetched.append(Source(cand, cfg, text=raw.decode("utf-8", "replace")))
     return fetched
@@ -1843,7 +1844,8 @@ def _header_func_names(headers: list[Source]) -> set[str]:
 
 
 def run_on_history(history, iterations, cfg: Config, *, provider=None,
-                   head_commit: str = "", source_label: str = "cstdcheck run by pr_pull"):
+                   head_commit: str = "", source_label: str = "cstdcheck run by pr_pull",
+                   warnings: list[str] | None = None):
     """Run cstdcheck on the latest version of .c and .h files in `history`.
 
     Returns a list of pr_pull analysis finding dicts tagged as 'new' on
@@ -1864,6 +1866,12 @@ def run_on_history(history, iterations, cfg: Config, *, provider=None,
             continue
         text = text_at(history, path, latest)
         if text is None:
+            continue
+        size = len(text.encode("utf-8"))
+        if size > MAX_FILE_BYTES:
+            note = f"cstdcheck: skipped {path} ({size // 1024} KB exceeds {MAX_FILE_BYTES // 1024} KB limit)"
+            if warnings is not None:
+                warnings.append(note)
             continue
         sources.append(Source(path, cfg, text=text))
 

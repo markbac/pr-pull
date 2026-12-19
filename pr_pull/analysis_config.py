@@ -156,7 +156,7 @@ def parse_config_text(text, source="<config>"):
     if unknown:
         raise AnalysisConfigError(
             f"{source}: unknown provider section(s) {', '.join(unknown)} "
-            f"(allowed: {', '.join(PROVIDERS)})."
+            f"(allowed: {', '.join(PROVIDERS + OPTIONAL_SECTIONS)})."
         )
     out = {}
     for name, raw in doc.items():

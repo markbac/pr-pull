@@ -90,9 +90,11 @@ def main():
                          "then exit")
     ap.add_argument("--cstdcheck", action="store_true",
                     help="run the built-in C coding standards checker on .c and .h files "
-                         "(also runs automatically when configured in .cstdcheck.yml or .pr_pull.json)")
+                         "(implies --versions; also runs automatically when configured in "
+                         ".cstdcheck.yml or .pr_pull.json)")
     ap.add_argument("--cstdcheck-config", metavar="FILE",
-                    help="YAML (.cstdcheck.yml) or JSON config file for cstdcheck (implies --cstdcheck)")
+                    help="YAML (.cstdcheck.yml) or JSON config file for cstdcheck "
+                         "(implies --cstdcheck and --versions)")
     ap.add_argument("--print-cstdcheck-config", action="store_true",
                     help="print the default commented .cstdcheck.yml configuration and exit")
     ap.add_argument("--html", action="store_true",
@@ -184,8 +186,9 @@ def main():
     out = Path(args.out or f"pr-{pr_id}")
     if args.keep_history:
         out = out / datetime.now().strftime("%Y%m%d-%H%M%S")
-    bundle = pull(provider, pr_id, out, args.versions or args.html or args.serve, analysis,
-                  cstdcheck_opts=cstdcheck_opts)
+    bundle = pull(provider, pr_id, out,
+                  args.versions or args.html or args.serve or cstdcheck_opts["enabled"],
+                  analysis, cstdcheck_opts=cstdcheck_opts)
     if args.html:
         write_html(out, bundle["pr"], bundle["iterations"], bundle["entries"],
                    bundle["history"], bundle["views"], provider.repo_label,

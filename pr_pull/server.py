@@ -56,6 +56,7 @@ class State:
                 "available": bool(cs.get("available", cstdcheck.has_c_files(b.get("history")))),
                 "ran": bool(cs.get("ran")),
                 "source": cs.get("source"),
+                "disabled": cs.get("disabled"),
                 "count": len(cs.get("findings") or []),
             },
         }
@@ -151,12 +152,15 @@ class State:
             raise PostError("No C or header files in this PR to check.")
         self.cstdcheck_opts = {**self.cstdcheck_opts, "enabled": True}
         try:
-            b["cstdcheck"] = run_cstdcheck(
+            res = run_cstdcheck(
                 self.provider, b["pr"], b["iterations"], b["history"],
                 cstdcheck_opts=self.cstdcheck_opts, force=True,
             )
         except cstdcheck.ConfigError as e:
             raise PostError(str(e))
+        if res.get("error"):
+            raise PostError(res["error"])
+        b["cstdcheck"] = res
         write_reports(self.out, b)
         return self.data()
 

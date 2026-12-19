@@ -88,7 +88,7 @@ function syncAnalysisMenu(){
   if(pop){pop.append(el('label',{},'Status ',el('select',{id:'show',title:'New in this '+P.request+', changed, or already there'},SHOW().map(([v,l])=>el('option',{value:v},l)))));$('#show').onchange=e=>{st.show=e.target.value;render()}}
  }
  const hb=$('#hd-cstd');
- if(cs&&cs.available&&!cs.ran){
+ if(cs&&cs.available&&!cs.ran&&!cs.disabled){
   if(!hb){
    const btn=el('button',{id:'hd-cstd',title:'Run C coding standards check on .c and .h files',onclick:()=>runCstdcheck(btn,true)},'C standards');
    const draftsBtn=$('#hd-drafts');

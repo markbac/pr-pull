@@ -36,6 +36,10 @@ async function runCstdcheck(btn,openAnalysis){
   if(openAnalysis)st.file=-3;
   setData(nd);
   const cs=nd.live&&nd.live.cstdcheck;
+  if(cs&&cs.disabled){
+   flash('C standards check is disabled by '+cs.disabled+'.',true);
+   return;
+  }
   const n=cs?cs.count:0;
   flash('C standards check complete: '+n+' finding'+(n===1?'':'s')+(cs&&cs.source?' ('+cs.source+')':'')+'.');
  }catch(e){flash(e.message,true);if(btn){btn.disabled=false;btn.textContent='Run C standards check'}}
