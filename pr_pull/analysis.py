@@ -6,9 +6,7 @@ import sys
 import urllib.parse
 import xml.etree.ElementTree as ET
 import zipfile
-from datetime import datetime
 
-from .api import PostError
 from .versions import safe_dest
 
 # artifacts whose names match this are downloaded, unless --analysis-artifact says otherwise
@@ -137,6 +135,30 @@ def parse_member(name, data, src):
     return None
 
 
+def extract_zip_findings(blob, build_id, artifact_name, outdir):
+    """Unpack a zip artifact, save its members under outdir, and parse any recognised reports."""
+    out, skipped = [], []
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(blob))
+    except zipfile.BadZipFile as e:
+        print(f"  artifact {artifact_name}: skipped ({e})", file=sys.stderr)
+        return out, skipped
+    for n, info in enumerate(zf.infolist()):
+        if info.is_dir() or n >= MAX_MEMBERS or info.file_size > MAX_MEMBER_BYTES:
+            continue
+        data = zf.read(info)
+        dest = safe_dest(outdir / f"build-{build_id}" / artifact_name, info.filename)
+        if dest is not None:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+        found = parse_member(info.filename, data, f"artifact {artifact_name}/{info.filename}")
+        if found is None:
+            skipped.append(f"{artifact_name}/{info.filename}")
+        else:
+            out += found
+    return out, skipped
+
+
 def map_paths(findings, repo_paths):
     """Match build-agent paths to repo paths by the longest matching tail."""
     by_name = {}
@@ -154,131 +176,31 @@ def map_paths(findings, repo_paths):
     return findings
 
 
-def _ts(text):
-    try:
-        return datetime.strptime((text or "")[:19], "%Y-%m-%dT%H:%M:%S")
-    except ValueError:
-        return None
-
-
-def iteration_of(build, iterations):
-    """The PR iteration a build ran for: by source commit, else by when it was queued."""
-    sha = (build.get("triggerInfo") or {}).get("pr.sourceSha") or ""
-    if sha:
-        for it in iterations:
-            if (it.get("sourceRefCommit") or {}).get("commitId", "").startswith(sha[:12]):
-                return it["id"]
-    queued, best = _ts(build.get("queueTime")), None
-    for it in iterations:
-        made = _ts(it.get("createdDate"))
-        if queued and made and made <= queued:
-            best = it["id"]
-    return best
-
-
-def find_builds(api, pr, pr_id, iterations, limit=20):
-    params = {"branchName": f"refs/pull/{pr_id}/merge", "reasonFilter": "pullRequest",
-              "queryOrder": "queueTimeDescending", "$top": limit}
-    repo_id = (pr.get("repository") or {}).get("id")
-    if repo_id:
-        params.update(repositoryId=repo_id, repositoryType="TfsGit")
-    found, seen = [], set()
-    for b in api.json("build/builds", root=True, **params)["value"]:
-        b["iter"] = iteration_of(b, iterations)
-        key = ((b.get("definition") or {}).get("id"), b["iter"])
-        if key not in seen:  # the newest run per pipeline and iteration
-            seen.add(key)
-            found.append(b)
-    return found
-
-
-def timeline_records(api, build_id):
-    body = api.raw(f"build/builds/{build_id}/timeline", root=True, missing_ok=True)
-    return (json.loads(body).get("records") or []) if body else []
-
-
-def timeline_findings(api, build, step_re):
-    out = []
-    for rec in timeline_records(api, build["id"]):
-        if step_re and not step_re.search(rec.get("name") or ""):
-            continue
-        for issue in rec.get("issues") or []:
-            sev = _sev(issue.get("type"))
-            data = {k.lower(): v for k, v in (issue.get("data") or {}).items()}
-            msg = (issue.get("message") or "").strip()
-            src = f"warning in {rec.get('name', 'build')}"
-            path, line = data.get("sourcepath"), data.get("linenumber")
-            if not path:
-                parsed = parse_text(msg, src)
-                if parsed:
-                    out.append({**parsed[0], "sev": sev if issue.get("type") else parsed[0]["sev"]})
-                    continue
-            rule = data.get("code") or ""
-            out.append(finding(raw=path or "", line=int(line) if str(line or "").isdigit() else None,
-                               col=int(data["columnnumber"]) if str(data.get("columnnumber") or "").isdigit() else None,
-                               sev=sev, rule=rule, msg=msg, src=src))
-    return out
-
-
-def artifact_findings(api, build, name_re, outdir):
-    out, skipped = [], []
-    arts = api.json(f"build/builds/{build['id']}/artifacts", root=True)["value"]
-    for art in arts:
-        if not name_re.search(art.get("name", "")):
-            continue
-        url = (art.get("resource") or {}).get("downloadUrl")
-        if not url:
-            continue
-        try:
-            blob = api.fetch_url(url, MAX_ARTIFACT_BYTES)
-            zf = zipfile.ZipFile(io.BytesIO(blob))
-        except (PostError, zipfile.BadZipFile) as e:
-            print(f"  artifact {art['name']}: skipped ({e})", file=sys.stderr)
-            continue
-        for n, info in enumerate(zf.infolist()):
-            if info.is_dir() or n >= MAX_MEMBERS or info.file_size > MAX_MEMBER_BYTES:
-                continue
-            data = zf.read(info)
-            dest = safe_dest(outdir / f"build-{build['id']}" / art["name"], info.filename)
-            if dest is not None:
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(data)
-            found = parse_member(info.filename, data, f"artifact {art['name']}/{info.filename}")
-            if found is None:
-                skipped.append(f"{art['name']}/{info.filename}")
-            else:
-                out += found
-    if skipped:
-        print(f"  build {build['id']}: {len(skipped)} artifact file(s) in formats I do not read "
-              f"(kept on disk), e.g. {skipped[0]}", file=sys.stderr)
-    return out
-
-
-def collect(api, pr, pr_id, iterations, entries, opts, out):
+def collect(provider, pr, pr_id, iterations, entries, opts, out):
     """Findings for every recent pipeline run of this PR, or None if they cannot be read."""
-    api.soft_auth = True  # a missing Build scope must never prompt for or replace the PAT
+    from .providers import as_provider
+    provider = as_provider(provider)
     try:
-        builds = find_builds(api, pr, pr_id, iterations)
-        repo_paths = [c["item"]["path"] for c in entries]
-        result = {"builds": [], "findings": []}
-        for b in builds:
-            cached = opts["cache"].get(b["id"])
-            if cached is None:
-                cached = (timeline_findings(api, b, opts["step"])
-                          + artifact_findings(api, b, opts["artifact"], out / "analysis"))
-                if b.get("status") == "completed":
-                    opts["cache"][b["id"]] = cached
-            seen = set()
-            for f in map_paths([dict(x) for x in cached], repo_paths):
-                key = (f["raw"], f["line"], f["rule"], f["msg"])
-                if key not in seen:  # the same issue is often reported by the step and the report
-                    seen.add(key)
-                    result["findings"].append({**f, "build": b["id"], "iter": b["iter"]})
-            result["builds"].append({
-                "id": b["id"], "number": b.get("buildNumber", ""), "iter": b["iter"],
-                "result": b.get("result") or b.get("status", ""),
-                "pipeline": (b.get("definition") or {}).get("name", ""),
-                "url": f"{api.root.rsplit('/_apis', 1)[0]}/_build/results?buildId={b['id']}"})
+        with provider.soft_auth():
+            builds = provider.list_builds(pr_id, pr, iterations)
+            repo_paths = [c["path"] for c in entries]
+            result = {"builds": [], "findings": []}
+            for b in builds:
+                cached = opts["cache"].get(b["id"])
+                if cached is None:
+                    cached = provider.build_findings(b, opts, out / "analysis")
+                    if b.get("status") == "completed":
+                        opts["cache"][b["id"]] = cached
+                seen = set()
+                for f in map_paths([dict(x) for x in cached], repo_paths):
+                    key = (f["raw"], f["line"], f["rule"], f["msg"])
+                    if key not in seen:  # the same issue is often reported by the step and the report
+                        seen.add(key)
+                        result["findings"].append({**f, "build": b["id"], "iter": b["iter"]})
+                result["builds"].append({
+                    "id": b["id"], "number": b["number"], "iter": b["iter"],
+                    "result": b["result"], "pipeline": b["pipeline"], "url": b["url"],
+                })
         (out / "analysis").mkdir(parents=True, exist_ok=True)
         (out / "analysis" / "findings.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
         print(f"Static analysis: {len(result['findings'])} findings from {len(builds)} build(s)")
@@ -286,32 +208,24 @@ def collect(api, pr, pr_id, iterations, entries, opts, out):
     except SystemExit as e:
         print(f"Static analysis skipped: {e} (the PAT needs Build (Read) scope)", file=sys.stderr)
         return None
-    finally:
-        api.soft_auth = False
 
 
-def info(api, pr, pr_id, iterations):
+def info(provider, pr, pr_id, iterations):
     """Print what the PR's pipeline runs publish, to help choose --analysis-step/-artifact."""
-    for b in find_builds(api, pr, pr_id, iterations):
-        print(f"\nBuild {b['id']} {b.get('buildNumber', '')} "
-              f"({(b.get('definition') or {}).get('name', '?')}): "
-              f"{b.get('result') or b.get('status')}, iteration {b['iter']}")
+    from .providers import as_provider
+    provider = as_provider(provider)
+    for b in provider.list_builds(pr_id, pr, iterations):
+        print(f"\nBuild {b['id']} {b['number']} ({b['pipeline'] or '?'}): {b['result']}, iteration {b['iter']}")
+        details = provider.build_info(b)
         print("  Steps with warnings or errors:")
-        shown = False
-        for rec in timeline_records(api, b["id"]):
-            issues = rec.get("issues") or []
-            if issues:
-                shown = True
-                located = sum(1 for i in issues if (i.get("data") or {}).get("sourcepath")
-                              or (i.get("data") or {}).get("sourcePath") or TEXT_RE.match(i.get("message") or ""))
-                print(f"    {rec.get('name')} [{rec.get('type')}]: {len(issues)} issue(s), "
-                      f"{located} with a file and line")
-        if not shown:
+        for step in details["steps"]:
+            print(f"    {step['name']} [{step['kind']}]: {step['issues']} issue(s), "
+                  f"{step['located']} with a file and line")
+        if not details["steps"]:
             print("    none")
         print("  Artifacts:")
-        arts = api.json(f"build/builds/{b['id']}/artifacts", root=True)["value"]
-        for a in arts:
-            print(f"    {a.get('name')} [{(a.get('resource') or {}).get('type', '?')}]")
-        if not arts:
+        for a in details["artifacts"]:
+            print(f"    {a['name']} [{a['kind']}]")
+        if not details["artifacts"]:
             print("    none")
     print("\nUse --analysis-step REGEX and --analysis-artifact REGEX to choose what to read.")

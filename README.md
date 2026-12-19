@@ -36,7 +36,7 @@ by your Windows profile permissions only, so use a short-lived, narrowly scoped 
 ## Layout
 
 - `pr_pull.py`, `pr_pull.ps1`: launchers
-- `pr_pull/`: the package (`api`, `config`, `pull`, `analysis`, `insight`, `post`, `server`, `viewer`)
+- `pr_pull/`: the package (`providers`, `config`, `pull`, `analysis`, `insight`, `post`, `server`, `viewer`)
 - `pr_pull/viewer/`: page template, stylesheet and numbered JavaScript parts, assembled into one page
 - `tests/`: unit and end-to-end tests against a fake Azure DevOps server
 

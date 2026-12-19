@@ -1,71 +1,51 @@
 """Comment threads and the summary.md report."""
 
 
-VOTES = {10: "approved", 5: "approved with suggestions", 0: "no vote",
-         -5: "waiting for author", -10: "rejected"}
-
-
-def short_ref(ref):
-    return ref.removeprefix("refs/heads/")
-
-
-def thread_info(t, latest):
-    """Where a thread sits: file, line(s), side and the iteration it was made against."""
-    ctx = t.get("threadContext") or {}
-    prc = t.get("pullRequestThreadContext") or {}
-    track = prc.get("trackingCriteria") or {}
-    iteration = ((prc.get("iterationContext") or {}).get("secondComparingIteration")
-                 or track.get("secondComparingIteration") or latest)
-    right = track.get("origRightFileStart") or ctx.get("rightFileStart")
-    right_end = track.get("origRightFileEnd") or ctx.get("rightFileEnd")
-    left = track.get("origLeftFileStart") or ctx.get("leftFileStart")
-    left_end = track.get("origLeftFileEnd") or ctx.get("leftFileEnd")
-    start, end = (right, right_end) if right else (left, left_end)
-    return {"path": ctx.get("filePath") or "(general)",
-            "line": (start or {}).get("line"), "endLine": (end or {}).get("line"),
-            "side": "right" if right else ("left" if left else None),
-            "iter": iteration}
-
-
-def thread_views(threads, latest):
-    """Visible (non-system, non-deleted) threads with their position and comments."""
+def thread_views(threads):
+    """Viewer-shaped thread summaries from common-model threads."""
     views = []
     for t in threads:
-        comments = [c for c in t.get("comments", [])
-                    if c.get("commentType") != "system"
-                    and not c.get("isDeleted") and c.get("content")]
+        comments = t.get("comments") or []
         if comments:
-            views.append({"id": t["id"], "status": str(t.get("status", "unknown")),
-                          **thread_info(t, latest),
-                          "comments": [{"a": c["author"]["displayName"],
-                                        "d": c.get("publishedDate", "")[:16].replace("T", " "),
-                                        "t": c["content"]} for c in comments]})
+            views.append({
+                "id": t["id"],
+                "status": t["status"],
+                "path": t["path"],
+                "line": t["line"],
+                "endLine": t["end_line"],
+                "side": t["side"],
+                "iter": t["iter"],
+                "comments": [
+                    {"a": c["author"], "d": c["created"][:16].replace("T", " "), "t": c["text"]}
+                    for c in comments
+                ],
+            })
     return views
 
 
 def render(pr, files, views, iterations, analysis=None):
-    out = [f"# Pull request {pr['pullRequestId']}: {pr['title']}", ""]
+    out = [f"# Pull request {pr['id']}: {pr['title']}", ""]
     out += [
         f"- **Status:** {pr['status']}",
-        f"- **Author:** {pr['createdBy']['displayName']}",
-        f"- **Created:** {pr['creationDate']}",
-        f"- **Source:** {short_ref(pr['sourceRefName'])}",
-        f"- **Target:** {short_ref(pr['targetRefName'])}",
-        f"- **Merge status:** {pr.get('mergeStatus', 'unknown')}",
+        f"- **Author:** {pr['author']}",
+        f"- **Created:** {pr['created']}",
+        f"- **Source:** {pr['source']}",
+        f"- **Target:** {pr['target']}",
+        f"- **Merge status:** {pr.get('merge_status', 'unknown')}",
         "",
         "## Reviewers",
         "",
     ]
     for r in pr.get("reviewers", []):
-        req = " (required)" if r.get("isRequired") else ""
-        out.append(f"- {r['displayName']}{req}: {VOTES.get(r.get('vote', 0), r.get('vote'))}")
+        req = " (required)" if r.get("required") else ""
+        out.append(f"- {r['name']}{req}: {r['vote']}")
     out += ["", "## Description", "", pr.get("description") or "(none)", "",
             "## Changed files", ""]
-    out += [f"- `{c['item']['path']}` ({c['changeType']})" for c in files]
+    out += [f"- `{c['path']}` ({c['change']})" for c in files]
     out += ["", "## Iterations", ""]
     for it in iterations:
-        commit = (it.get("sourceRefCommit") or {}).get("commitId", "")[:8]
-        out.append(f"- {it['id']}: {it.get('createdDate', '')} `{commit}` "
+        commit = (it.get("commit") or "")[:8]
+        out.append(f"- {it['id']}: {it.get('created', '')} `{commit}` "
                    f"{(it.get('description') or '').strip()}".rstrip())
 
     by_file = {}

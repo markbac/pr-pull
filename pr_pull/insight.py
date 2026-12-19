@@ -3,18 +3,16 @@
 Everything here is original code using only the standard library. cppcheck, flawfinder (GPL) and lizard (MIT) are only
 ever run as a separate program if it is installed, never bundled."""
 import ast
-import json
 import difflib
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .progress import track
 from .analysis import finding, parse_cppcheck_xml
+from .providers import as_provider
 
 MAX_LINES = 20000
 C_EXT = (".c", ".h", ".cc", ".cpp", ".hpp")
@@ -449,39 +447,15 @@ def lizard_findings(history, latest, ccn=15, nloc=150, params=8):
     return found
 
 
-def git_history(api, paths, branch, days=90, cap=40):
+def git_history(provider, paths, branch, days=90, cap=40):
     """Commits and distinct authors per file on the target branch over the last `days`."""
-    since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT00:00:00Z")
-    out = {}
-    for path in track(sorted(paths)[:cap], "File history"):
-        try:
-            body = api.raw("commits", missing_ok=True, **{
-                "searchCriteria.itemPath": path, "searchCriteria.itemVersion.version": branch,
-                "searchCriteria.itemVersion.versionType": "branch",
-                "searchCriteria.fromDate": since, "searchCriteria.$top": 200})
-        except SystemExit as e:
-            print(f"\n  git history unavailable ({e}), skipped", file=sys.stderr)
-            return None
-        try:
-            commits = json.loads(body).get("value", []) if body else []  # 404: new file, no history
-        except ValueError:
-            commits = []
-        out[path] = {"commits": len(commits),
-                     "authors": len({(c.get("author") or {}).get("name") for c in commits}),
-                     "last": ((commits[0].get("author") or {}).get("date", "")[:10]) if commits else "",
-                     "log": [{"id": c["commitId"], "a": (c.get("author") or {}).get("name", ""),
-                              "d": (c.get("author") or {}).get("date", "")[:10],
-                              "m": (c.get("comment") or "").split("\n")[0][:160]}
-                             for c in commits[:30] if c.get("commitId")]}
-    web = api.root[:-len("/_apis")] + "/_git/" + api.base.rsplit("/", 1)[1]
-    return {"days": days, "branch": branch, "web": web, "files": out}
+    return as_provider(provider).file_history(paths, branch, days=days, cap=cap)
 
 
-def stats(api, pr, history, iterations):
-    from .report import short_ref
+def stats(provider, pr, history, iterations):
     latest = iterations[-1]["id"]
     return {"churn": churn(history, iterations), "complexity": complexity(history, latest),
-            "git": git_history(api, history, short_ref(pr["targetRefName"]))}
+            "git": git_history(provider, history, pr["target"])}
 
 
 def own_findings(history, iterations):
