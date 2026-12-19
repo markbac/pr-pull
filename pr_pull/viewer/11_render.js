@@ -4,6 +4,7 @@ function render(){
  $('#bar').classList.toggle('idle',st.file<0);$('#cmp').title=st.file<0?'These controls apply when a file is open':'';
  if($('#ansum'))$('#ansum').textContent='Analysis · '+(st.an==='off'?'hidden':({error:'High',warning:'High+medium',all:'All'})[st.anf.sev])+' ▾';
  $('#hd-drafts').textContent='Drafts ('+drafts.length+')';$('#hd-drafts').className=drafts.length?'pri':'';
+ if($('#hd-about'))$('#hd-about').classList.toggle('on',st.file===-6);
  const top=$('#top'),nav=$('#files'),cs=D.live&&D.live.cstdcheck;
  top.replaceChildren(...[el('div',{class:'nv'+(st.file===-1?' sel':''),onclick:()=>{st.file=-1;render()}},'Overview'),
   (D.analysis||(cs&&cs.available))?el('div',{class:'nv'+(st.file===-3?' sel':''),onclick:()=>{st.file=-3;render()}},'Analysis ',el('span',{class:'mut'},'('+(D.analysis?D.analysis.findings.length:0)+')')):null,
@@ -32,6 +33,7 @@ function render(){
  if(st.file===-3){analysisView(m);return}
  if(st.file===-4){searchView(m);return}
  if(st.file===-5){suggestView(m);return}
+ if(st.file===-6){aboutView(m);return}
  const f=D.files[st.file],pos=vis.indexOf(st.file);
  const rs=revState(f);
  const slot=el('div');
@@ -118,7 +120,10 @@ function init(){
   ...(D.analysis?[]:[el('span',{id:'no-analysis',class:'mut',title:P.build_hint},'No static analysis')]));
  $('#hacts').append(...[D.live?el('label',{class:'chip',title:'Every minute, check the server for new pushes, comments and '+P.changes_label+' and offer to pull them'},el('input',{type:'checkbox',id:'watch'}),' Watch server'):null,
   D.live?el('button',{onclick:refreshNow,title:'Pull any new pushes, comments, '+P.changes_label+' and builds from the server now'},'Pull updates'):null,
-  el('button',{onclick:()=>$('#help').classList.toggle('on'),title:'Keyboard shortcuts'},'?'),D.live?el('button',{class:'danger',onclick:quit},'Quit server'):null].filter(Boolean));
+  el('button',{id:'hd-about',onclick:()=>{st.file=-6;render()},title:'About pr_pull, tool versions, config sources and analysers'},'About'),
+  el('button',{onclick:()=>$('#help').classList.toggle('on'),title:'Viewer help and keyboard shortcuts (?)'},'?'),D.live?el('button',{class:'danger',onclick:quit},'Quit server'):null].filter(Boolean));
+ if($('#help-close'))$('#help-close').onclick=()=>$('#help').classList.remove('on');
+ if($('#help-about'))$('#help-about').onclick=e=>{e.preventDefault();$('#help').classList.remove('on');st.file=-6;render()};
  document.addEventListener('click',e=>document.querySelectorAll('details.menu[open]').forEach(d=>{if(!d.contains(e.target))d.removeAttribute('open')}));
  prepAnalysis();
  syncAnalysisMenu();

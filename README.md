@@ -36,7 +36,8 @@ There is no separate write token on GitHub or GitLab: the explicit confirmation 
 ```powershell
 .\pr_pull.ps1 12345 --serve     # local web UI: browse, comment, post, then quit
 .\pr_pull.ps1 12345 --html      # offline review.html
-.\pr_pull.ps1 --help
+.\pr_pull.ps1 --tools           # show pr_pull, Python and detected analyser versions
+.\pr_pull.ps1 --help            # grouped options, examples, env vars and config files
 ```
 
 ## What it does
@@ -44,7 +45,7 @@ There is no separate write token on GitHub or GitLab: the explicit confirmation 
 - **Side-by-side and unified diffs** across the original base and every iteration, version, or commit, with whitespace ignoring, C-like reformatting detection, syntax highlighting, and word highlights
 - **Inline comments and safe posting:** view threads in place, draft replies, resolve/set status (matched to each provider), add new line/file/general comments, and post after explicit confirmation
 - **Static analysis:** combines CI pipeline warnings, Check Run annotations, and artifacts (SARIF, cppcheck XML, GCC/MSVC/IAR text, C-STAT diff reports, GitLab Code Quality) with built-in C/Python/Markdown checks, built-in `cstdcheck`, and optional `ruff`, `mypy`/`pyright`/`ty`, `pymarkdownlnt`/`markdownlint-cli2`, `cppcheck`, `flawfinder`, and `lizard`. Findings that include a suggestion display a "Suggestion:" line and pre-fill it when you click **Comment**.
-- **Review aids:** churn, complexity, target-branch file history, a "where to look first" ranking, an editable review checklist with automatic hints, rule-based suggested comments, full PR/MR search (`/`), and Markdown summary export
+- **Review aids:** churn, complexity, target-branch file history, a "where to look first" ranking, an editable review checklist with automatic hints, rule-based suggested comments, full PR/MR search (`/`), Markdown summary export, an **About** view (tool/Python/analyser versions and config sources), and an in-app `?` help panel
 - **Live updates (`--serve`):** watch for new pushes, comments, and reviews/approvals and pull updates in place without losing drafts or review progress
 - **Accessible light & dark UI:** follows your system theme with WCAG AA contrast
 
@@ -121,7 +122,7 @@ Alongside the built-in checks, the tool runs these on the latest version of the 
 
 `pr_pull.ps1` installs lizard, flawfinder and ruff for the current user the first time it runs (`pip install --user`), and carries on without them if that fails. Set `PR_PULL_NO_INSTALL=1` (or `ADO_PR_PULL_NO_INSTALL=1`) to stop it trying. From Python, `python pr_pull.py --install-tools` does the same.
 
-Their findings appear on the Analysis page under their own tool names, with Category, Severity, "new in this PR" filters, and a "Suggestion:" line (pre-filled into drafts when you click **Comment**) where available. See the [User Guide](docs/user-guide.md) for full Python, C/C++ and Markdown review coverage.
+Their findings appear on the Analysis page under their own tool names (with the detected tool version recorded in each finding source, `summary.md`, and exported summaries), with Category, Severity, "new in this PR" filters, and a "Suggestion:" line (pre-filled into drafts when you click **Comment**) where available. Run `python pr_pull.py --tools` (or `--version --verbose`) to see which analysers are installed, their versions, and their licences; `--analysis-info` also includes a **Local analysers** section with active config sources. See the [User Guide](docs/user-guide.md) for full Python, C/C++ and Markdown review coverage.
 
 ## Built-in C coding standards checker (`cstdcheck`)
 

@@ -14,6 +14,7 @@ from .analysis_config import (
     apply_cli_overrides,
     default_config,
     discover_config,
+    discover_local_config,
     format_config,
     matching_artifact_rules,
     matches_pipeline,
@@ -395,8 +396,27 @@ def collect(provider, pr, pr_id, iterations, entries, opts, out):
         return None
 
 
+def format_local_analysers(local_source=None, cstdcheck_source=None, analysers=None):
+    """Human-readable summary of local analysers and config sources, for --analysis-info."""
+    if analysers is None:
+        from .insight import detect_analysers
+        analysers = detect_analysers()
+    lines = ["Local analysers:"]
+    if local_source is not None:
+        lines.append(f"  Local config: {local_source}")
+    if cstdcheck_source is not None:
+        lines.append(f"  cstdcheck config: {cstdcheck_source}")
+    lines.append("  Built-in: C/Python/Markdown checks, cstdcheck (opt-in)")
+    lines.append("  Optional external tools:")
+    for item in analysers:
+        ver = item["version"] or "unknown" if item.get("available") else "not installed"
+        lines.append(f"    - {item['name']}: {ver} [{item['licence']}] ({item['purpose']})")
+    return "\n".join(lines)
+
+
 def info(provider, pr, pr_id, iterations, opts=None):
-    """Print the active analysis config and what the PR's pipeline runs publish."""
+    """Print the active analysis config, pipeline outputs, and local analysers."""
+    from . import cstdcheck
     from .providers import as_provider
     provider = as_provider(provider)
     try:
@@ -434,4 +454,33 @@ def info(provider, pr, pr_id, iterations, opts=None):
             print(f"    {a['name']} [{a['kind']}]{note}")
         if not details["artifacts"]:
             print("    none")
+
+    spec = (opts or {}).get("config_spec") or {}
+    base = _base_ref(pr, iterations)
+    head = (pr or {}).get("head_commit") or ""
+    cfg_path = spec.get("config_path")
+    settings_dir = spec.get("settings_dir")
+    try:
+        local_cfg = discover_local_config(
+            provider, base, head_commit=head, config_path=cfg_path, settings_dir=settings_dir,
+        )
+        local_source = local_cfg.get("source") or "built-in defaults"
+    except AnalysisConfigError as e:
+        local_source = f"built-in defaults (config error: {e})"
+    try:
+        cstd_cfg, cstd_src, _ = cstdcheck.discover_config(
+            provider, base, head_commit=head, analysis_config_path=cfg_path,
+            settings_dir=settings_dir, enabled=False,
+        )
+        if cstd_cfg is not None:
+            cstd_source = cstd_src or "built-in defaults"
+        elif cstd_src is not None:
+            cstd_source = f"disabled ({cstd_src})"
+        else:
+            cstd_source = "not configured (opt-in with --cstdcheck or in viewer)"
+    except Exception as e:  # info only: never abort --analysis-info on unexpected config/provider errors
+        cstd_source = f"config error ({e})"
+
+    print()
+    print(format_local_analysers(local_source=local_source, cstdcheck_source=cstd_source))
     print(f"\nConfigure in {CONFIG_FILENAME}, or override with --analysis-step / --analysis-artifact / --analysis-config.")

@@ -4,6 +4,7 @@ import re
 import secrets
 import threading
 import webbrowser
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -12,7 +13,7 @@ from . import cstdcheck
 from .insight import with_local
 from .post import check_draft, post_draft
 from .providers import PostError, Provider, as_provider, provider_meta
-from .pull import combined_local, pull, run_cstdcheck, write_reports
+from .pull import combined_local, cstdcheck_config_label, cstdcheck_status_label, pull, run_cstdcheck, write_reports
 from .report import thread_views
 from .viewer import build_data, render_page
 
@@ -47,7 +48,7 @@ class State:
         b = self.bundle
         d = build_data(b["pr"], b["iterations"], b["entries"], b["history"], b["views"],
                        self.provider.repo_label, with_local(b.get("analysis"), combined_local(b)),
-                       b.get("stats"), provider=self.provider.name or "ado")
+                       b.get("stats"), provider=self.provider.name or "ado", about=b.get("about"))
         cs = b.get("cstdcheck") or {}
         d["live"] = {
             "token": self.token,
@@ -83,6 +84,10 @@ class State:
         if self.analysis is not None:  # builds may have finished since the last look
             b["analysis"] = collect(self.provider, b["pr"], self.pr_id, iterations, b["entries"],
                                     self.analysis, self.out)
+        if isinstance(b.get("about"), dict):
+            b["about"]["pulled_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+            if isinstance(self.analysis, dict) and (self.analysis.get("config") or {}).get("source"):
+                b["about"].setdefault("configs", {})["analysis"] = self.analysis["config"]["source"]
         write_reports(self.out, b)
 
     def changes(self):
@@ -161,6 +166,10 @@ class State:
         if res.get("error"):
             raise PostError(res["error"])
         b["cstdcheck"] = res
+        if isinstance(b.get("about"), dict):
+            b["about"].setdefault("configs", {})["cstdcheck"] = cstdcheck_config_label(res)
+            b["about"]["cstdcheck_ran"] = bool(res.get("ran"))
+            b["about"]["cstdcheck_status"] = cstdcheck_status_label(res)
         write_reports(self.out, b)
         return self.data()
 

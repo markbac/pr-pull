@@ -87,7 +87,14 @@ a.fl{word-break:break-all}a.fl .dir{color:var(--mut)}a.fl b{font-weight:600}
 .sevb.error{background:var(--err-bg);color:var(--err);border-color:var(--err)}.sevb.warning{background:var(--warn-bg);color:var(--warn);border-color:var(--warn)}.sevb.note{background:var(--acc-bg);color:var(--acc);border-color:var(--acc)}
 .filters{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;padding:8px 12px;background:var(--hd);border:1px solid var(--bd);border-radius:8px;margin:8px 0}
 .filters label{display:inline-flex;gap:6px;align-items:center}
-#help{display:none;position:fixed;right:16px;bottom:16px;background:var(--bg);border:1px solid var(--bd);border-radius:8px;padding:10px 14px;line-height:1.9;z-index:30;box-shadow:var(--shadow)}#help.on{display:block}
+#help{display:none;position:fixed;right:16px;bottom:16px;width:min(540px,calc(100vw - 32px));max-height:80vh;overflow:auto;background:var(--bg);border:1px solid var(--bd);border-radius:8px;padding:12px 16px;line-height:1.5;font-size:13px;z-index:30;box-shadow:var(--shadow)}#help.on{display:block}
+#help .hd-row{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--bd);padding-bottom:6px;margin-bottom:8px}#help .hd-row button{margin:0;padding:1px 8px}
+#help .hsec{margin:8px 0}#help .hsec h4{margin:0 0 4px;font-size:11px}#help .hsec ul{margin:2px 0;padding-left:18px}#help .hsec li{margin:2px 0}
+#help .hfoot{margin-top:10px;padding-top:8px;border-top:1px solid var(--bd);font-size:12px}
+.st-pill{display:inline-block;font-size:11px;font-weight:600;padding:0 8px;border-radius:10px;border:1px solid var(--bd);background:var(--hd);color:var(--fg)}
+.st-pill.ok{background:var(--ok-bg);color:var(--ok);border-color:var(--ok)}
+.st-pill.avail{background:var(--acc-bg);color:var(--acc);border-color:var(--acc)}
+.st-pill.mut-pill{color:var(--mut)}
 /* ---------- diff ---------- */
 table.d{border-collapse:collapse;width:100%;font:12px/1.5 ui-monospace,Consolas,"Cascadia Mono",monospace;tab-size:4;border:1px solid var(--bd)}
 table.d td{padding:0 6px;vertical-align:top;white-space:pre-wrap;word-break:break-all}
