@@ -3,7 +3,8 @@ import json
 import shutil
 import sys
 
-from .analysis import collect
+from .analysis import AnalysisConfigError, collect
+from .analysis_config import default_local_config, discover_local_config
 from . import cstdcheck
 from .insight import own_findings, stats, with_local
 from .progress import track
@@ -132,8 +133,25 @@ def pull(provider, pr_id, out, versions, analysis=None, cstdcheck_opts=None):
               "views": thread_views(threads),
               "history": save_versions(provider, pr_id, iterations, out) if versions else None}
     if bundle["history"]:
+        base_commit = (iterations[0].get("base_commit") if iterations else "") or ""
+        head_commit = pr.get("head_commit") or (iterations[-1].get("commit") if iterations else "") or ""
+        cfg_path = (analysis.get("config_path") if isinstance(analysis, dict) else None) or (
+            cstdcheck_opts.get("analysis_config_path") if isinstance(cstdcheck_opts, dict) else None
+        )
         try:
-            bundle["local"] = own_findings(bundle["history"], iterations)
+            local_cfg = discover_local_config(
+                provider, base_commit, head_commit=head_commit, config_path=cfg_path,
+            )
+        except AnalysisConfigError as e:
+            if cfg_path is not None:
+                raise
+            print(f"  local analysis config error ({e}); using built-in defaults", file=sys.stderr)
+            local_cfg = default_local_config()
+        try:
+            bundle["local"] = own_findings(
+                bundle["history"], iterations, local_cfg=local_cfg, provider=provider,
+                base_commit=base_commit, head_commit=head_commit, out=out,
+            )
             bundle["stats"] = stats(provider, pr, bundle["history"], iterations)
         except Exception as e:  # extras only: the PR itself is still shown
             print(f"  extra checks and statistics skipped: {e!r}", file=sys.stderr)

@@ -410,5 +410,70 @@ class CliWiring(unittest.TestCase):
             mock.stop()
 
 
+class LocalAnalysisConfig(unittest.TestCase):
+    def test_valid_local_section_and_defaults(self):
+        raw = json.dumps({
+            "github": {"workflows": ["CI"]},
+            "local": {
+                "python": {
+                    "ruff": {"enabled": True, "select": ["E", "F", "B"], "ignore": ["E501"], "line_length": 100, "use_repo_config": False},
+                    "type_checker": {"enabled": True, "tool": "mypy"},
+                },
+                "markdown": {
+                    "enabled": True,
+                    "builtin": True,
+                    "external": "none",
+                    "ignore_files": ["CHANGELOG.md"],
+                    "rules": {"MD-H1": False, "MD-LINK": True},
+                },
+            },
+        })
+        sections = AC.parse_config_text(raw, source="cfg.json")
+        self.assertEqual(set(sections), {"github"})
+        local = AC.parse_local_config_text(raw, source="cfg.json")
+        self.assertEqual(local["python"]["ruff"]["line_length"], 100)
+        self.assertEqual(local["python"]["ruff"]["select"], ["E", "F", "B"])
+        self.assertFalse(local["python"]["ruff"]["use_repo_config"])
+        self.assertEqual(local["python"]["type_checker"]["tool"], "mypy")
+        self.assertEqual(local["markdown"]["external"], "none")
+        self.assertFalse(local["markdown"]["rules"]["MD-H1"])
+        self.assertTrue(local["markdown"]["rules"]["MD-UNCLOSED"])  # unspecified rule keeps default
+
+    def test_invalid_local_section_errors(self):
+        bad_cases = [
+            ({"local": "bad"}, "local must be a JSON object"),
+            ({"local": {"unknown": {}}}, "unknown field"),
+            ({"local": {"python": {"ruff": {"line_length": 0}}}}, "positive integer"),
+            ({"local": {"python": {"type_checker": {"tool": "pylint"}}}}, "must be one of"),
+            ({"local": {"markdown": {"external": "remark"}}}, "must be one of"),
+            ({"local": {"markdown": {"rules": {"MD-NOPE": True}}}}, "unknown rule"),
+        ]
+        for payload, needle in bad_cases:
+            with self.assertRaises(AC.AnalysisConfigError) as ctx:
+                AC.parse_config_text(json.dumps(payload), source="bad.json")
+            self.assertIn(needle, str(ctx.exception))
+
+        # Unknown top-level section lists local as allowed.
+        with self.assertRaises(AC.AnalysisConfigError) as ctx:
+            AC.parse_config_text(json.dumps({"bogus": {}}), source="bad.json")
+        self.assertIn("local", str(ctx.exception))
+
+    def test_discover_local_config_base_commit_precedence(self):
+        class FakeProv:
+            def __init__(self, files):
+                self.files = files
+
+            def read_file(self, path, commit):
+                return self.files.get((commit, path))
+
+        base_cfg = json.dumps({"local": {"python": {"ruff": {"line_length": 120}}}}).encode()
+        head_cfg = json.dumps({"local": {"python": {"ruff": {"line_length": 40}}}}).encode()
+        prov = FakeProv({("base", "/.pr_pull.json"): base_cfg, ("head", "/.pr_pull.json"): head_cfg})
+        with isolated_settings():
+            cfg = AC.discover_local_config(prov, "base", head_commit="head")
+        self.assertEqual(cfg["python"]["ruff"]["line_length"], 120)
+        self.assertIn("base", cfg["source"])
+
+
 if __name__ == "__main__":
     unittest.main()

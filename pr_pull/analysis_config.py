@@ -9,8 +9,14 @@ CONFIG_FILENAME = ".pr_pull.json"
 DEFAULT_ARTIFACT_RE = r"(?i)analy|lint|sarif|static|cppcheck|tidy|misra|polyspace|codeql|scan|report"
 
 PROVIDERS = ("ado", "gitlab", "github")
-OPTIONAL_SECTIONS = ("cstdcheck",)
+OPTIONAL_SECTIONS = ("cstdcheck", "local")
 PARSERS = ("auto", "sarif", "cppcheck", "text", "cstat", "codequality")
+
+LOCAL_TYPE_CHECKERS = ("auto", "mypy", "pyright", "ty", "none")
+LOCAL_MD_EXTERNALS = ("auto", "pymarkdownlnt", "markdownlint-cli2", "none")
+LOCAL_MD_RULES = ("MD-H1", "MD-HLEVEL", "MD-FENCE", "MD-UNCLOSED", "MD-WS", "MD-FRONTMATTER", "MD-LINK")
+DEFAULT_RUFF_SELECT = ("E", "W", "F", "I", "UP", "B", "S", "SIM")
+DEFAULT_MD_IGNORE = ("CHANGELOG.md", "**/generated/**")
 
 _ALLOWED_SECTION_KEYS = {
     "ado": frozenset({"pipelines", "steps", "jobs", "artifacts"}),
@@ -130,6 +136,168 @@ def default_config(provider="ado", source="built-in defaults (no .pr_pull.json f
     }
 
 
+def default_local_config(source="built-in defaults"):
+    """Default local Python & Markdown analysis config."""
+    return {
+        "source": source,
+        "python": {
+            "ruff": {
+                "enabled": True,
+                "select": list(DEFAULT_RUFF_SELECT),
+                "ignore": [],
+                "line_length": 88,
+                "use_repo_config": True,
+            },
+            "type_checker": {
+                "enabled": True,
+                "tool": "auto",
+            },
+        },
+        "markdown": {
+            "enabled": True,
+            "builtin": True,
+            "external": "auto",
+            "ignore_files": list(DEFAULT_MD_IGNORE),
+            "use_repo_config": True,
+            "rules": {rid: True for rid in LOCAL_MD_RULES},
+        },
+    }
+
+
+def _check_bool(value, where, source):
+    if not isinstance(value, bool):
+        raise AnalysisConfigError(f"{source}: {where} must be a boolean.")
+    return value
+
+
+def _check_str_list(value, where, source):
+    if not isinstance(value, list) or not all(isinstance(x, str) and x for x in value):
+        raise AnalysisConfigError(f"{source}: {where} must be a list of non-empty strings.")
+    return list(value)
+
+
+def _parse_local_section(raw, source):
+    cfg = default_local_config(source=source)
+    if raw is None:
+        return cfg
+    if not isinstance(raw, dict):
+        raise AnalysisConfigError(f"{source}: local must be a JSON object or null.")
+    unknown = sorted(set(raw) - {"python", "markdown"})
+    if unknown:
+        raise AnalysisConfigError(
+            f"{source}: local has unknown field(s) {', '.join(unknown)} (allowed: markdown, python)."
+        )
+    if "python" in raw and raw["python"] is not None:
+        py = raw["python"]
+        if not isinstance(py, dict):
+            raise AnalysisConfigError(f"{source}: local.python must be a JSON object.")
+        bad_py = sorted(set(py) - {"ruff", "type_checker"})
+        if bad_py:
+            raise AnalysisConfigError(
+                f"{source}: local.python has unknown field(s) {', '.join(bad_py)} (allowed: ruff, type_checker)."
+            )
+        if "ruff" in py and py["ruff"] is not None:
+            rf = py["ruff"]
+            if not isinstance(rf, dict):
+                raise AnalysisConfigError(f"{source}: local.python.ruff must be a JSON object.")
+            bad_rf = sorted(set(rf) - {"enabled", "select", "ignore", "line_length", "use_repo_config"})
+            if bad_rf:
+                raise AnalysisConfigError(
+                    f"{source}: local.python.ruff has unknown field(s) {', '.join(bad_rf)}."
+                )
+            dst = cfg["python"]["ruff"]
+            if "enabled" in rf:
+                dst["enabled"] = _check_bool(rf["enabled"], "local.python.ruff.enabled", source)
+            if "select" in rf:
+                dst["select"] = _check_str_list(rf["select"], "local.python.ruff.select", source)
+            if "ignore" in rf:
+                dst["ignore"] = _check_str_list(rf["ignore"], "local.python.ruff.ignore", source)
+            if "line_length" in rf:
+                ll = rf["line_length"]
+                if type(ll) is not int or ll < 1:
+                    raise AnalysisConfigError(f"{source}: local.python.ruff.line_length must be a positive integer.")
+                dst["line_length"] = ll
+            if "use_repo_config" in rf:
+                dst["use_repo_config"] = _check_bool(
+                    rf["use_repo_config"], "local.python.ruff.use_repo_config", source
+                )
+        if "type_checker" in py and py["type_checker"] is not None:
+            tc = py["type_checker"]
+            if not isinstance(tc, dict):
+                raise AnalysisConfigError(f"{source}: local.python.type_checker must be a JSON object.")
+            bad_tc = sorted(set(tc) - {"enabled", "tool"})
+            if bad_tc:
+                raise AnalysisConfigError(
+                    f"{source}: local.python.type_checker has unknown field(s) {', '.join(bad_tc)}."
+                )
+            dst = cfg["python"]["type_checker"]
+            if "enabled" in tc:
+                dst["enabled"] = _check_bool(tc["enabled"], "local.python.type_checker.enabled", source)
+            if "tool" in tc:
+                tool = tc["tool"]
+                if not isinstance(tool, str) or tool not in LOCAL_TYPE_CHECKERS:
+                    raise AnalysisConfigError(
+                        f"{source}: local.python.type_checker.tool must be one of "
+                        f"{', '.join(LOCAL_TYPE_CHECKERS)} (got {tool!r})."
+                    )
+                dst["tool"] = tool
+    if "markdown" in raw and raw["markdown"] is not None:
+        md = raw["markdown"]
+        if not isinstance(md, dict):
+            raise AnalysisConfigError(f"{source}: local.markdown must be a JSON object.")
+        bad_md = sorted(set(md) - {"enabled", "builtin", "external", "ignore_files", "use_repo_config", "rules"})
+        if bad_md:
+            raise AnalysisConfigError(
+                f"{source}: local.markdown has unknown field(s) {', '.join(bad_md)}."
+            )
+        dst = cfg["markdown"]
+        if "enabled" in md:
+            dst["enabled"] = _check_bool(md["enabled"], "local.markdown.enabled", source)
+        if "builtin" in md:
+            dst["builtin"] = _check_bool(md["builtin"], "local.markdown.builtin", source)
+        if "external" in md:
+            ext = md["external"]
+            if not isinstance(ext, str) or ext not in LOCAL_MD_EXTERNALS:
+                raise AnalysisConfigError(
+                    f"{source}: local.markdown.external must be one of "
+                    f"{', '.join(LOCAL_MD_EXTERNALS)} (got {ext!r})."
+                )
+            dst["external"] = ext
+        if "ignore_files" in md:
+            dst["ignore_files"] = _check_str_list(md["ignore_files"], "local.markdown.ignore_files", source)
+        if "use_repo_config" in md:
+            dst["use_repo_config"] = _check_bool(
+                md["use_repo_config"], "local.markdown.use_repo_config", source
+            )
+        if "rules" in md and md["rules"] is not None:
+            rules = md["rules"]
+            if not isinstance(rules, dict):
+                raise AnalysisConfigError(f"{source}: local.markdown.rules must be a JSON object.")
+            bad_rules = sorted(set(rules) - set(LOCAL_MD_RULES))
+            if bad_rules:
+                raise AnalysisConfigError(
+                    f"{source}: local.markdown.rules has unknown rule(s) {', '.join(bad_rules)} "
+                    f"(allowed: {', '.join(LOCAL_MD_RULES)})."
+                )
+            for rid, val in rules.items():
+                dst["rules"][rid] = _check_bool(val, f"local.markdown.rules.{rid}", source)
+    return cfg
+
+
+def parse_local_config_text(text, source="<config>"):
+    """Parse and return the validated 'local' section from a .pr_pull.json document, or defaults."""
+    try:
+        doc = json.loads(text)
+    except ValueError as e:
+        raise AnalysisConfigError(f"{source}: invalid JSON ({e}).") from e
+    if not isinstance(doc, dict):
+        raise AnalysisConfigError(f"{source}: top-level value must be a JSON object.")
+    parse_config_text(text, source=source)
+    if "local" in doc:
+        return _parse_local_section(doc["local"], source)
+    return default_local_config(source=f"{source} (no 'local' section; using built-in defaults)")
+
+
 def _parse_cstdcheck_section(raw, source):
     if raw is None or isinstance(raw, bool):
         return raw
@@ -162,6 +330,8 @@ def parse_config_text(text, source="<config>"):
     for name, raw in doc.items():
         if name == "cstdcheck":
             _parse_cstdcheck_section(raw, source)
+        elif name == "local":
+            _parse_local_section(raw, source)
         else:
             out[name] = _parse_provider_section(name, raw, source)
     return out
@@ -257,6 +427,40 @@ def discover_config(provider, base_commit="", *, head_commit="", config_path=Non
         out["warnings"] = warnings
         out["source"] = f"{out['source']} ({'; '.join(warnings)})"
     return out
+
+
+def discover_local_config(provider, base_commit="", *, head_commit="", config_path=None,
+                          settings_dir=None):
+    """Locate, load and validate the 'local' analysis config (4-tier lookup, base-commit safe)."""
+    if config_path is not None:
+        p = Path(config_path)
+        try:
+            text = p.read_text(encoding="utf-8")
+        except OSError as e:
+            raise AnalysisConfigError(f"Cannot read analysis config {p}: {e}.") from e
+        return parse_local_config_text(text, source=str(p))
+
+    if provider is not None and base_commit:
+        base_raw = provider.read_file("/" + CONFIG_FILENAME, base_commit)
+        if base_raw is not None:
+            source = f"/{CONFIG_FILENAME} in repo (base)"
+            try:
+                text = base_raw.decode("utf-8")
+            except UnicodeDecodeError as e:
+                raise AnalysisConfigError(f"{source}: file is not valid UTF-8 ({e}).") from e
+            return parse_local_config_text(text, source=source)
+
+    if settings_dir is None:
+        from .config import config_dir
+        settings_dir = config_dir()
+    user_file = Path(settings_dir) / CONFIG_FILENAME
+    if user_file.is_file():
+        try:
+            text = user_file.read_text(encoding="utf-8")
+        except OSError as e:
+            raise AnalysisConfigError(f"Cannot read analysis config {user_file}: {e}.") from e
+        return parse_local_config_text(text, source=str(user_file))
+    return default_local_config()
 
 
 # ---- matching helpers ----

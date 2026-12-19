@@ -4,6 +4,9 @@ Everything here is original code using only the standard library. cppcheck, flaw
 ever run as a separate program if it is installed, never bundled."""
 import ast
 import difflib
+import fnmatch
+import json
+import posixpath
 import re
 import shutil
 import subprocess
@@ -12,10 +15,17 @@ import tempfile
 from pathlib import Path
 
 from .analysis import finding, parse_cppcheck_xml
+from .analysis_config import default_local_config
 from .providers import as_provider
+from .versions import safe_dest
 
 MAX_LINES = 20000
+MAX_LOCAL_FILE_BYTES = 512 * 1024
+MAX_TOOL_OUTPUT_BYTES = 4 * 1024 * 1024
+LOCAL_TOOL_TIMEOUT = 30
 C_EXT = (".c", ".h", ".cc", ".cpp", ".hpp")
+PY_EXT = (".py", ".pyi")
+MD_EXT = (".md", ".mdx")
 BANNED = re.compile(r"\b(strcpy|strcat|sprintf|vsprintf|gets|atoi|atol|atof|strtok)\s*\(")
 TODO = re.compile(r"\b(TODO|FIXME|XXX|HACK)\b")
 BARE_EXCEPT = re.compile(r"^\s*except\s*:")
@@ -336,18 +346,682 @@ def _find_tool(name):
     return [sys.executable, "-m", name] if importlib.util.find_spec(name) else None
 
 
-def _stage(history, latest, exts, root):
+def _matches_ignore(repo_path, patterns):
+    if not patterns:
+        return False
+    rel = repo_path.lstrip("/")
+    name = posixpath.basename(rel)
+    for pat in patterns:
+        p = pat.lstrip("/")
+        if fnmatch.fnmatch(rel, p) or fnmatch.fnmatch(repo_path, pat) or fnmatch.fnmatch(name, pat):
+            return True
+        if p.startswith("**/") and fnmatch.fnmatch(rel, p[3:]):
+            return True
+        if "/**/" in p:
+            head, tail = p.split("/**/", 1)
+            if fnmatch.fnmatch(rel, f"{head}/{tail}") or fnmatch.fnmatch(rel, f"{head}/*/{tail}"):
+                return True
+    return False
+
+
+def _stage(history, latest, exts, root, *, ignore_files=None, max_bytes=MAX_LOCAL_FILE_BYTES, tool_label=None):
     """Write the latest version of matching files under root. Returns {written path: repo path}."""
     staged = {}
-    for path in history:
+    for path in sorted(history):
         text = text_at(history, path, latest)
         if text is None or not path.lower().endswith(exts):
             continue
-        dest = root / path.lstrip("/")
+        if _matches_ignore(path, ignore_files):
+            continue
+        raw = text.encode("utf-8")
+        if max_bytes and len(raw) > max_bytes:
+            who = tool_label or "local check"
+            print(f"  {who}: skipped {path} ({len(raw) // 1024} KB exceeds {max_bytes // 1024} KB limit)",
+                  file=sys.stderr)
+            continue
+        dest = safe_dest(root, path)
+        if dest is None:
+            continue
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(text.encode("utf-8"))
+        dest.write_bytes(raw)
         staged[dest.as_posix()] = path
     return staged
+
+
+def _run_tool(cmd, label, *, timeout=LOCAL_TOOL_TIMEOUT, cwd=None):
+    """Run an external CLI tool with shell=False, timeout and capped output."""
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd, check=False)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"  {label} failed: {e}", file=sys.stderr)
+        return None
+    stdout = (r.stdout or "")[:MAX_TOOL_OUTPUT_BYTES]
+    stderr = (r.stderr or "")[:MAX_TOOL_OUTPUT_BYTES]
+    return subprocess.CompletedProcess(r.args, r.returncode, stdout, stderr)
+
+
+def _line_status(history, path, latest, line):
+    """Return 'new' if the file is new or `line` is on an added/changed line, else 'unchanged'."""
+    old = text_at(history, path, 0)
+    if old is None:
+        return "new"
+    added = added_lines(old, text_at(history, path, latest))
+    return "new" if line in added else "unchanged"
+
+
+# ---- safe base-commit tool config helpers ----
+
+def extract_toml_section(text, prefix):
+    """Extract [prefix] and [prefix.*] tables from a TOML file (Python 3.9+ stdlib, no tomllib)."""
+    out = []
+    keep = False
+    header_re = re.compile(r"^\s*\[+\s*([^\[\]]+?)\s*\]+\s*(?:#.*)?$")
+    for raw in text.splitlines():
+        m = header_re.match(raw)
+        if m:
+            tbl = m.group(1).strip().strip('"').strip("'")
+            keep = tbl == prefix or tbl.startswith(prefix + ".")
+        if keep:
+            out.append(raw)
+    return ("\n".join(out) + "\n") if out else None
+
+
+def safe_mypy_config(pyproject_text):
+    """Extract [tool.mypy] from pyproject.toml, refusing configs with `plugins =`."""
+    section = extract_toml_section(pyproject_text, "tool.mypy")
+    if not section:
+        return None
+    if re.search(r"^\s*plugins\s*=", section, re.M):
+        print("  mypy: ignoring repo [tool.mypy] config because it specifies plugins", file=sys.stderr)
+        return None
+    return section
+
+
+def _read_base_text(provider, path, base_commit):
+    if provider is None or not base_commit:
+        return None
+    try:
+        with provider.soft_auth():
+            raw = provider.read_file(path, base_commit)
+    except Exception:
+        return None
+    if raw is None or b"\0" in raw or len(raw) > MAX_LOCAL_FILE_BYTES:
+        return None
+    return raw.decode("utf-8", "replace")
+
+
+def _base_ruff_config(provider, base_commit):
+    for name in ("ruff.toml", ".ruff.toml"):
+        txt = _read_base_text(provider, "/" + name, base_commit)
+        if txt:
+            return name, txt
+    pyproj = _read_base_text(provider, "/pyproject.toml", base_commit)
+    if pyproj:
+        sec = extract_toml_section(pyproj, "tool.ruff")
+        if sec:
+            return "pyproject.toml", sec
+    return None, None
+
+
+def _base_mypy_config(provider, base_commit):
+    pyproj = _read_base_text(provider, "/pyproject.toml", base_commit)
+    return safe_mypy_config(pyproj) if pyproj else None
+
+
+def _base_markdownlint_config(provider, base_commit):
+    for name in (".markdownlint.json", ".markdownlintrc"):
+        txt = _read_base_text(provider, "/" + name, base_commit)
+        if not txt:
+            continue
+        try:
+            doc = json.loads(txt)
+        except ValueError:
+            continue
+        if isinstance(doc, dict):
+            return name, json.dumps(doc)
+    return None, None
+
+
+# ---- Python checks: ruff (lint + format) and optional type checkers ----
+
+def _ruff_sev_and_cat(code):
+    code = (code or "").upper()
+    if code.startswith("S"):
+        return "error", "security"
+    if code.startswith(("F", "B")):
+        return "warning", "bug"
+    if code.startswith("ANN"):
+        return "note", "typing"
+    if code.startswith("D"):
+        return "note", "docs"
+    return "note", "style"
+
+
+def _parse_ruff_format_diff(diff_text, staged, root):
+    """Extract (repo_path, line) pairs for each formatting hunk from `ruff format --check --diff`."""
+    hits = []
+    cur_path = None
+    hunk_re = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+    for line in diff_text.splitlines():
+        if line.startswith("--- "):
+            raw_file = line[4:].split("\t", 1)[0].strip()
+            if raw_file.startswith(("a/", "b/")):
+                raw_file = raw_file[2:]
+            cur_path = _repo_path(raw_file, staged, root)
+        elif cur_path and line.startswith("@@ "):
+            m = hunk_re.match(line)
+            if m:
+                ln = max(1, int(m.group(1)))
+                hits.append((cur_path, ln))
+    return hits
+
+
+def ruff_findings(history, latest, ruff_cfg=None, *, repo_config=None):
+    """Python lint & format suggestions from ruff (MIT, pip install ruff) if available."""
+    cfg = ruff_cfg if ruff_cfg is not None else default_local_config()["python"]["ruff"]
+    if not cfg.get("enabled", True):
+        return []
+    if not any(p.lower().endswith(PY_EXT) and text_at(history, p, latest) is not None for p in history):
+        return []
+    cmd = _find_tool("ruff")
+    if not cmd:
+        print("  ruff not found (pip install ruff), skipped", file=sys.stderr)
+        return []
+
+    found = []
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        staged = _stage(history, latest, PY_EXT, root, tool_label="ruff")
+        if not staged:
+            return []
+        cfg_args = []
+        if repo_config and repo_config[0] and repo_config[1]:
+            cfg_file = root / ("_base_" + repo_config[0])
+            cfg_file.write_text(repo_config[1], encoding="utf-8")
+            cfg_args = ["--config", str(cfg_file)]
+        else:
+            sel = cfg.get("select") or []
+            if sel:
+                cfg_args += ["--select", ",".join(sel)]
+            ign = cfg.get("ignore") or []
+            if ign:
+                cfg_args += ["--ignore", ",".join(ign)]
+            if cfg.get("line_length"):
+                cfg_args += ["--line-length", str(cfg["line_length"])]
+
+        # 1. ruff check (read-only JSON)
+        r = _run_tool([*cmd, "check", "--output-format=json", "--no-fix", "--no-cache", *cfg_args, *staged],
+                      "ruff check")
+        if r is not None and r.stdout.strip():
+            try:
+                items = json.loads(r.stdout)
+            except ValueError:
+                items = []
+            if isinstance(items, list):
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    path = _repo_path(item.get("filename", ""), staged, root)
+                    loc = item.get("location") or {}
+                    line = loc.get("row")
+                    if not path or not isinstance(line, int) or line < 1:
+                        continue
+                    code = item.get("code") or ""
+                    msg = (item.get("message") or "").strip()
+                    if not msg:
+                        continue
+                    sev, category = _ruff_sev_and_cat(code)
+                    fix = item.get("fix") if isinstance(item.get("fix"), dict) else None
+                    suggestion = (fix.get("message") or "").strip() if fix else ""
+                    f = finding(
+                        raw=path, path=path, line=line, col=loc.get("column"),
+                        sev=sev, rule=code, msg=msg, category=category,
+                        src="ruff check run by pr_pull", tool="ruff", build="local",
+                        iter=latest, local=True, status=_line_status(history, path, latest, line),
+                    )
+                    if suggestion:
+                        f["suggestion"] = suggestion
+                    found.append(f)
+
+        # 2. ruff format --check --diff (read-only)
+        fmt_args = ["--config", str(root / ("_base_" + repo_config[0]))] if (
+            repo_config and repo_config[0] and repo_config[1]
+        ) else (["--line-length", str(cfg["line_length"])] if cfg.get("line_length") else [])
+        rf = _run_tool([*cmd, "format", "--check", "--diff", "--no-cache", *fmt_args, *staged],
+                       "ruff format")
+        if rf is not None and rf.returncode == 1 and rf.stdout:
+            seen_fmt = set()
+            for path, line in _parse_ruff_format_diff(rf.stdout, staged, root):
+                if (path, line) in seen_fmt:
+                    continue
+                seen_fmt.add((path, line))
+                found.append(finding(
+                    raw=path, path=path, line=line, sev="note",
+                    rule="RUFF-FORMAT", category="style",
+                    msg="File formatting differs from ruff format.",
+                    suggestion="Run `ruff format` to match formatting conventions.",
+                    src="ruff format run by pr_pull", tool="ruff-format", build="local",
+                    iter=latest, local=True, status=_line_status(history, path, latest, line),
+                ))
+    return found
+
+
+def _select_type_checker(choice):
+    if choice == "none":
+        return None, None
+    order = ("mypy", "pyright", "ty") if choice == "auto" else (choice,)
+    for name in order:
+        cmd = _find_tool(name)
+        if cmd:
+            return name, cmd
+    return None, None
+
+
+def _parse_mypy_json(stdout, staged, root, history, latest):
+    found = []
+    for raw_line in stdout.splitlines():
+        raw_line = raw_line.strip()
+        if not raw_line.startswith("{"):
+            continue
+        try:
+            item = json.loads(raw_line)
+        except ValueError:
+            continue
+        path = _repo_path(item.get("file", ""), staged, root)
+        line = item.get("line")
+        if not path or not isinstance(line, int) or line < 1:
+            continue
+        sev_raw = (item.get("severity") or "error").lower()
+        sev = "warning" if sev_raw == "error" else "note"
+        found.append(finding(
+            raw=path, path=path, line=line, col=item.get("column"),
+            sev=sev, rule=item.get("code") or "mypy", category="typing",
+            msg=(item.get("message") or "").strip(),
+            src="mypy run by pr_pull", tool="mypy", build="local",
+            iter=latest, local=True, status=_line_status(history, path, latest, line),
+        ))
+    return found
+
+
+def _parse_pyright_json(stdout, staged, root, history, latest):
+    found = []
+    try:
+        doc = json.loads(stdout)
+    except ValueError:
+        return []
+    for item in doc.get("generalDiagnostics") or []:
+        path = _repo_path(item.get("file", ""), staged, root)
+        start = ((item.get("range") or {}).get("start") or {})
+        line = start.get("line")
+        if not path or not isinstance(line, int):
+            continue
+        ln = line + 1  # pyright lines are 0-based
+        sev_raw = (item.get("severity") or "error").lower()
+        sev = "warning" if sev_raw == "error" else "note"
+        found.append(finding(
+            raw=path, path=path, line=ln, col=(start.get("character", 0) + 1),
+            sev=sev, rule=item.get("rule") or "pyright", category="typing",
+            msg=(item.get("message") or "").strip(),
+            src="pyright run by pr_pull", tool="pyright", build="local",
+            iter=latest, local=True, status=_line_status(history, path, latest, ln),
+        ))
+    return found
+
+
+def _parse_ty_concise(stdout, staged, root, history, latest):
+    found = []
+    rx = re.compile(r"^(?P<file>.+?):(?P<line>\d+)(?::(?P<col>\d+))?:\s*(?P<sev>error|warning|info|note)\[(?P<rule>[^\]]+)\]\s*(?P<msg>.+)$", re.I)
+    for raw_line in stdout.splitlines():
+        m = rx.match(raw_line.strip())
+        if not m:
+            continue
+        path = _repo_path(m.group("file"), staged, root)
+        if not path:
+            continue
+        ln = int(m.group("line"))
+        sev = "warning" if m.group("sev").lower() == "error" else "note"
+        found.append(finding(
+            raw=path, path=path, line=ln, col=int(m.group("col")) if m.group("col") else None,
+            sev=sev, rule=m.group("rule"), category="typing",
+            msg=m.group("msg").strip(),
+            src="ty run by pr_pull", tool="ty", build="local",
+            iter=latest, local=True, status=_line_status(history, path, latest, ln),
+        ))
+    return found
+
+
+def type_checker_findings(history, latest, tc_cfg=None, *, mypy_config_text=None):
+    """Optional Python static type checking (mypy, pyright or ty) on changed files."""
+    cfg = tc_cfg if tc_cfg is not None else default_local_config()["python"]["type_checker"]
+    if not cfg.get("enabled", True) or cfg.get("tool") == "none":
+        return []
+    if not any(p.lower().endswith(PY_EXT) and text_at(history, p, latest) is not None for p in history):
+        return []
+    name, cmd = _select_type_checker(cfg.get("tool", "auto"))
+    if not cmd:
+        if cfg.get("tool", "auto") != "auto":
+            print(f"  {cfg['tool']} not found on PATH, skipped", file=sys.stderr)
+        return []
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        staged = _stage(history, latest, PY_EXT, root, tool_label=name)
+        if not staged:
+            return []
+        if name == "mypy":
+            args = [*cmd, "--output=json", "--ignore-missing-imports",
+                    "--follow-imports=silent", "--no-error-summary",
+                    "--show-error-codes", "--no-incremental"]
+            if mypy_config_text:
+                cfg_file = root / "_base_pyproject.toml"
+                cfg_file.write_text(mypy_config_text, encoding="utf-8")
+                args += ["--config-file", str(cfg_file)]
+            else:
+                empty_cfg = root / "_empty_mypy.ini"
+                empty_cfg.write_text("[mypy]\n", encoding="utf-8")
+                args += ["--config-file", str(empty_cfg)]
+            r = _run_tool([*args, *staged], "mypy")
+            return _parse_mypy_json(r.stdout, staged, root, history, latest) if r else []
+        if name == "pyright":
+            r = _run_tool([*cmd, "--outputjson", *staged], "pyright")
+            return _parse_pyright_json(r.stdout, staged, root, history, latest) if r else []
+        if name == "ty":
+            r = _run_tool([*cmd, "check", "--output-format=concise", *staged], "ty")
+            return _parse_ty_concise(r.stdout, staged, root, history, latest) if r else []
+    return []
+
+
+# ---- Markdown checks: built-in stdlib validator + optional external linters ----
+
+_MD_HEADING_RE = re.compile(r"^(#{1,6})(?:[ \t]+|$)(.*)$")
+_MD_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+_MD_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
+_MD_INLINE_CODE_RE = re.compile(r"(`+)([^`]|(?<!`)\1(?!`))*?\1")
+_MD_CHANGELOG_NAMES = frozenset({"changelog.md", "changes.md", "history.md", "releases.md"})
+
+
+def _parse_md_link_target(raw_target):
+    s = raw_target.strip()
+    if not s:
+        return None
+    if s.startswith("<"):
+        end = s.find(">")
+        if end > 1:
+            s = s[1:end].strip()
+    else:
+        # Strip optional link title: path "title" or path 'title'
+        s = re.split(r'\s+(?=["\'])', s, maxsplit=1)[0].strip()
+    if not s or s.startswith("#"):
+        return None
+    low = s.lower()
+    if low.startswith(("http://", "https://", "mailto:", "tel:", "data:", "javascript:", "ftp://")):
+        return None
+    s = s.split("#", 1)[0].split("?", 1)[0].strip()
+    return s or None
+
+
+def markdown_builtin_findings(history, latest, md_cfg=None, *, out=None, provider=None, head_commit=""):
+    """Built-in stdlib Markdown validation for changed .md/.mdx files."""
+    cfg = md_cfg if md_cfg is not None else default_local_config()["markdown"]
+    if not cfg.get("enabled", True) or not cfg.get("builtin", True):
+        return []
+    rules = cfg.get("rules") or {}
+    ignore_files = cfg.get("ignore_files") or []
+    found = []
+
+    live_paths = {p for p in history if text_at(history, p, latest) is not None}
+    # Also consider binary files present at latest iteration as valid link targets (e.g. PNG screenshots!)
+    for p, vs in history.items():
+        data = None
+        for i, d in vs:
+            if i <= latest:
+                data = d
+        if data is not None:
+            live_paths.add(p)
+
+    remote_cache = {}
+    remote_reads = [0]
+
+    def target_exists(repo_target):
+        if repo_target in live_paths:
+            return True
+        prefix = repo_target.rstrip("/") + "/"
+        if any(p.startswith(prefix) for p in live_paths):
+            return True
+        if out is not None:
+            files_root = Path(out) / "files"
+            dest = safe_dest(files_root, repo_target)
+            if dest is not None and dest.exists():
+                return True
+        if provider is not None and head_commit and remote_reads[0] < 40:
+            if repo_target not in remote_cache:
+                remote_reads[0] += 1
+                try:
+                    with provider.soft_auth():
+                        remote_cache[repo_target] = provider.read_file(repo_target, head_commit) is not None
+                except Exception:
+                    remote_cache[repo_target] = False
+            return remote_cache[repo_target]
+        return False
+
+    for path in sorted(history):
+        if not path.lower().endswith(MD_EXT):
+            continue
+        if _matches_ignore(path, ignore_files):
+            continue
+        text = text_at(history, path, latest)
+        if text is None:
+            continue
+        if len(text.encode("utf-8")) > MAX_LOCAL_FILE_BYTES:
+            print(f"  markdown: skipped {path} (exceeds {MAX_LOCAL_FILE_BYTES // 1024} KB limit)",
+                  file=sys.stderr)
+            continue
+
+        norm_text = text.replace("\r\n", "\n")
+        raw_lines = norm_text.split("\n")
+        has_final_nl = norm_text.endswith("\n") or norm_text == ""
+        check_lines = raw_lines[:-1] if (raw_lines and raw_lines[-1] == "") else raw_lines
+        old_text = text_at(history, path, 0)
+        added = None if old_text is None else added_lines(old_text, text)
+
+        def emit(rule, line, sev, category, msg, suggestion=""):
+            if not rules.get(rule, True):
+                return
+            status = "new" if (added is None or line in added) else "unchanged"
+            f = finding(
+                raw=path, path=path, line=line, sev=sev, rule=rule, msg=msg,
+                category=category, src="markdown check run by pr_pull",
+                tool="markdown", build="local", iter=latest, local=True, status=status,
+            )
+            if suggestion:
+                f["suggestion"] = suggestion
+            found.append(f)
+
+        idx = 0
+        n = len(check_lines)
+
+        # MD-FRONTMATTER: YAML frontmatter starting on line 1
+        if n > 0 and check_lines[0].strip() == "---":
+            closed = False
+            for j in range(1, n):
+                if check_lines[j].strip() in ("---", "..."):
+                    closed = True
+                    idx = j + 1
+                    break
+            if not closed:
+                emit("MD-FRONTMATTER", 1, "warning", "bug",
+                     "YAML frontmatter opened at line 1 is not closed with '---'.",
+                     "Add a closing `---` delimiter after the frontmatter fields.")
+                idx = n  # do not misinterpret unclosed frontmatter as headings/fences
+
+        in_fence = None  # (char, length, open_line)
+        h1_count = 0
+        prev_h_level = 0
+        is_changelog = posixpath.basename(path).lower() in _MD_CHANGELOG_NAMES
+        file_dir = posixpath.dirname(path) or "/"
+        snap_root = Path("/_pr_pull_snap_root")
+
+        for i in range(idx, n):
+            ln = i + 1
+            raw_line = check_lines[i]
+
+            # MD-WS: trailing whitespace (excluding exact 2-space Markdown hard line break)
+            if in_fence is None and raw_line:
+                stripped_ws = raw_line.rstrip(" \t")
+                trail = raw_line[len(stripped_ws):]
+                if trail and not (trail == "  " and stripped_ws):
+                    emit("MD-WS", ln, "note", "style",
+                         "Trailing whitespace on line.",
+                         "Remove trailing spaces or tabs.")
+
+            fm = _MD_FENCE_RE.match(raw_line)
+            if fm:
+                fence_seq, info = fm.group(1), fm.group(2).strip()
+                fchar, flen = fence_seq[0], len(fence_seq)
+                if in_fence is None:
+                    in_fence = (fchar, flen, ln)
+                    if not info:
+                        emit("MD-FENCE", ln, "note", "style",
+                             "Fenced code block is missing a language identifier.",
+                             "Add a language tag after the opening fence (for example ```python or ```text).")
+                elif fchar == in_fence[0] and flen >= in_fence[1] and not info:
+                    in_fence = None
+                continue
+
+            if in_fence is not None:
+                continue
+
+            # Headings: MD-H1 and MD-HLEVEL
+            hm = _MD_HEADING_RE.match(raw_line)
+            if hm:
+                level = len(hm.group(1))
+                if level == 1:
+                    h1_count += 1
+                    if h1_count > 1 and not is_changelog:
+                        emit("MD-H1", ln, "note", "style",
+                             "Multiple top-level (#) headings in one file.",
+                             "Use `##` for sub-sections so the document has a single top-level `#` heading.")
+                if prev_h_level and level > prev_h_level + 1:
+                    emit("MD-HLEVEL", ln, "note", "style",
+                         f"Skipped heading level (H{prev_h_level} to H{level}).",
+                         f"Use H{prev_h_level + 1} (`{'#' * (prev_h_level + 1)}`) instead of jumping to H{level}.")
+                prev_h_level = level
+
+            # MD-LINK: relative file and image links (ignoring inline code spans)
+            scrubbed = _MD_INLINE_CODE_RE.sub(lambda m: " " * len(m.group(0)), raw_line)
+            for lm in _MD_LINK_RE.finditer(scrubbed):
+                target = _parse_md_link_target(lm.group(1))
+                if not target:
+                    continue
+                if target.startswith("/"):
+                    joined = target
+                else:
+                    joined = posixpath.join(file_dir, target)
+                # Reject .. traversal outside the repository root using safe_dest()
+                if safe_dest(snap_root, joined) is None:
+                    emit("MD-LINK", ln, "warning", "docs",
+                         f"Relative link '{target}' escapes the repository root.",
+                         f"Fix the relative path `{target}` so it stays within the repository.")
+                    continue
+                norm_target = posixpath.normpath(joined)
+                if not norm_target.startswith("/"):
+                    norm_target = "/" + norm_target
+                if not target_exists(norm_target):
+                    emit("MD-LINK", ln, "warning", "docs",
+                         f"Broken relative link '{target}' (not found at {norm_target}).",
+                         f"Check the path `{target}` or add the missing target file.")
+
+        if in_fence is not None:
+            emit("MD-UNCLOSED", in_fence[2], "warning", "bug",
+                 f"Fenced code block opened at line {in_fence[2]} is not closed before end of file.",
+                 "Add a closing code fence before the end of the file.")
+
+        if check_lines and not has_final_nl:
+            emit("MD-WS", len(check_lines), "note", "style",
+                 "File is missing a trailing newline.",
+                 "Add a final newline at the end of the file.")
+
+    return found
+
+
+def _select_md_external(choice):
+    if choice == "none":
+        return None, None
+    order = ("pymarkdownlnt", "markdownlint-cli2") if choice == "auto" else (choice,)
+    for name in order:
+        exe = "pymarkdown" if name == "pymarkdownlnt" else name
+        cmd = _find_tool(exe)
+        if not cmd and name == "pymarkdownlnt":
+            cmd = _find_tool("pymarkdownlnt")
+        if cmd:
+            return name, cmd
+    return None, None
+
+
+def markdown_external_findings(history, latest, md_cfg=None, *, repo_config=None):
+    """Optional external Markdown linters (pymarkdownlnt or markdownlint-cli2)."""
+    cfg = md_cfg if md_cfg is not None else default_local_config()["markdown"]
+    if not cfg.get("enabled", True) or cfg.get("external") == "none":
+        return []
+    if not any(p.lower().endswith(MD_EXT) and text_at(history, p, latest) is not None for p in history):
+        return []
+    name, cmd = _select_md_external(cfg.get("external", "auto"))
+    if not cmd:
+        if cfg.get("external", "auto") != "auto":
+            print(f"  {cfg['external']} not found on PATH, skipped", file=sys.stderr)
+        return []
+
+    found = []
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        staged = _stage(history, latest, MD_EXT, root,
+                        ignore_files=cfg.get("ignore_files"), tool_label=name)
+        if not staged:
+            return []
+        cfg_file = None
+        if repo_config and repo_config[0] and repo_config[1]:
+            cfg_file = root / ("_base_" + repo_config[0])
+            cfg_file.write_text(repo_config[1], encoding="utf-8")
+
+        if name == "pymarkdownlnt":
+            args = [*cmd]
+            if cfg_file:
+                args += ["--config", str(cfg_file)]
+            args += ["scan", *staged]
+        else:
+            args = [*cmd]
+            if cfg_file:
+                args += ["--config", str(cfg_file)]
+            args += [*staged]
+
+        r = _run_tool(args, name)
+        if r is None:
+            return []
+        rx = re.compile(r"^(?P<file>.+?):(?P<line>\d+)(?::(?P<col>\d+))?:?\s*(?P<rule>MD\d+(?:/[\w-]+)?):?\s*(?P<msg>.+)$")
+        for raw_line in (r.stdout + "\n" + r.stderr).splitlines():
+            m = rx.match(raw_line.strip())
+            if not m:
+                continue
+            path = _repo_path(m.group("file"), staged, root)
+            if not path:
+                continue
+            ln = int(m.group("line"))
+            found.append(finding(
+                raw=path, path=path, line=ln, col=int(m.group("col")) if m.group("col") else None,
+                sev="note", rule=m.group("rule"), category="docs",
+                msg=m.group("msg").strip(),
+                src=f"{name} run by pr_pull", tool="markdownlint", build="local",
+                iter=latest, local=True, status=_line_status(history, path, latest, ln),
+            ))
+    return found
+
+
+def _safe_run(label, fn):
+    try:
+        return fn()
+    except Exception as e:
+        print(f"  {label} skipped: {e!r}", file=sys.stderr)
+        return []
 
 
 def _repo_path(reported, staged, root):
@@ -458,15 +1132,65 @@ def stats(provider, pr, history, iterations):
             "git": git_history(provider, history, pr["target"])}
 
 
-def own_findings(history, iterations):
+def own_findings(history, iterations, *, local_cfg=None, provider=None,
+                 base_commit="", head_commit="", out=None):
     latest = iterations[-1]["id"]
-    return (local_findings(history, iterations) + cppcheck_findings(history, latest)
-            + flawfinder_findings(history, latest) + lizard_findings(history, latest))
+    cfg = local_cfg if local_cfg is not None else default_local_config()
+    py_cfg = cfg.get("python") or {}
+    md_cfg = cfg.get("markdown") or {}
+    ruff_cfg = py_cfg.get("ruff") or {}
+    tc_cfg = py_cfg.get("type_checker") or {}
+
+    ruff_repo_cfg = (
+        _base_ruff_config(provider, base_commit)
+        if (ruff_cfg.get("enabled", True) and ruff_cfg.get("use_repo_config", True)
+            and any(p.lower().endswith(PY_EXT) for p in history))
+        else (None, None)
+    )
+    mypy_repo_cfg = (
+        _base_mypy_config(provider, base_commit)
+        if (tc_cfg.get("enabled", True) and tc_cfg.get("tool") in ("auto", "mypy")
+            and any(p.lower().endswith(PY_EXT) for p in history))
+        else None
+    )
+    md_repo_cfg = (
+        _base_markdownlint_config(provider, base_commit)
+        if (md_cfg.get("enabled", True) and md_cfg.get("external") != "none"
+            and md_cfg.get("use_repo_config", True)
+            and any(p.lower().endswith(MD_EXT) for p in history))
+        else (None, None)
+    )
+
+    out_findings = []
+    for label, fn in (
+        ("local checks", lambda: local_findings(history, iterations)),
+        ("markdown checks", lambda: markdown_builtin_findings(
+            history, latest, md_cfg, out=out, provider=provider, head_commit=head_commit)),
+        ("ruff", lambda: ruff_findings(history, latest, ruff_cfg, repo_config=ruff_repo_cfg)),
+        ("type checker", lambda: type_checker_findings(
+            history, latest, tc_cfg, mypy_config_text=mypy_repo_cfg)),
+        ("markdownlint", lambda: markdown_external_findings(
+            history, latest, md_cfg, repo_config=md_repo_cfg)),
+        ("cppcheck", lambda: cppcheck_findings(history, latest)),
+        ("flawfinder", lambda: flawfinder_findings(history, latest)),
+        ("lizard", lambda: lizard_findings(history, latest)),
+    ):
+        out_findings.extend(_safe_run(label, fn))
+    return out_findings
 
 
 def with_local(analysis, local):
-    """Pipeline findings plus this tool's own, as a new dict (None if there are neither)."""
+    """Pipeline findings plus this tool's own, deduplicating against CI on (path, line, rule)."""
     if not local:
         return analysis
     base = analysis or {"builds": [], "findings": []}
-    return {**base, "findings": base["findings"] + local}
+    ci_keys = {
+        (f.get("path"), f.get("line"), (f.get("rule") or "").lower())
+        for f in base["findings"]
+        if f.get("rule")
+    }
+    extra = [
+        f for f in local
+        if not (f.get("rule") and (f.get("path"), f.get("line"), f["rule"].lower()) in ci_keys)
+    ]
+    return {**base, "findings": base["findings"] + extra}

@@ -141,3 +141,198 @@ class MissingTools(unittest.TestCase):
         with m.patch.object(I, "_find_tool", return_value=None):
             self.assertEqual(I.flawfinder_findings({"/a.c": [(0, b"x")]}, 0), [])
             self.assertEqual(I.lizard_findings({"/a.c": [(0, b"x")]}, 0), [])
+            self.assertEqual(I.ruff_findings({"/a.py": [(0, b"x = 1\n")]}, 0), [])
+            self.assertEqual(I.type_checker_findings({"/a.py": [(0, b"x = 1\n")]}, 0), [])
+            self.assertEqual(I.markdown_external_findings({"/a.md": [(0, b"# Hi\n")]}, 0), [])
+
+
+class PythonQualityChecks(unittest.TestCase):
+    def test_ruff_check_json_and_format_diff_mapping(self):
+        import json
+        import subprocess
+        import unittest.mock as m
+
+        old = b"def f():\n    return 1\n"
+        new = b"def f(a=[]):\n    eval('1')\n    return a\n"
+        history = {"/src/app.py": [(0, old), (1, new)]}
+
+        def fake_run(cmd, label, **kw):
+            staged_file = cmd[-1]
+            if label == "ruff check":
+                self.assertIn("--no-fix", cmd)
+                payload = [
+                    {
+                        "filename": staged_file,
+                        "code": "B006",
+                        "message": "Do not use mutable data structures for argument defaults",
+                        "location": {"row": 1, "column": 9},
+                        "fix": {"message": "Replace with None; initialize within function"},
+                    },
+                    {
+                        "filename": staged_file,
+                        "code": "S307",
+                        "message": "Use of possibly insecure function - consider using `ast.literal_eval`",
+                        "location": {"row": 2, "column": 5},
+                    },
+                    {
+                        "filename": staged_file,
+                        "code": "E501",
+                        "message": "Line too long",
+                        "location": {"row": 3, "column": 1},
+                    },
+                ]
+                return subprocess.CompletedProcess(cmd, 1, json.dumps(payload), "")
+            if label == "ruff format":
+                diff = f"--- {staged_file}\n+++ {staged_file}\n@@ -1,2 +1,2 @@\n-def f(a=[]):\n+def f(a=None):\n"
+                return subprocess.CompletedProcess(cmd, 1, diff, "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with m.patch.object(I, "_find_tool", return_value=["ruff"]), \
+                m.patch.object(I, "_run_tool", side_effect=fake_run):
+            findings = I.ruff_findings(history, 1)
+
+        by_rule = {f["rule"]: f for f in findings}
+        self.assertEqual(set(by_rule), {"B006", "S307", "E501", "RUFF-FORMAT"})
+        self.assertEqual((by_rule["B006"]["sev"], by_rule["B006"]["category"], by_rule["B006"]["status"]),
+                         ("warning", "bug", "new"))
+        self.assertIn("Replace with None", by_rule["B006"]["suggestion"])
+        self.assertEqual((by_rule["S307"]["sev"], by_rule["S307"]["category"], by_rule["S307"]["tool"]),
+                         ("error", "security", "ruff"))
+        self.assertEqual((by_rule["E501"]["sev"], by_rule["E501"]["category"]), ("note", "style"))
+        self.assertEqual((by_rule["RUFF-FORMAT"]["tool"], by_rule["RUFF-FORMAT"]["sev"]),
+                         ("ruff-format", "note"))
+
+    def test_mypy_json_parsing_and_plugin_config_rejection(self):
+        import json
+        import subprocess
+        import unittest.mock as m
+
+        pyproj_with_plugins = (
+            "[project]\nname = 'demo'\n\n"
+            "[tool.ruff]\nline-length = 100\n\n"
+            "[tool.mypy]\nplugins = ['evil_plugin']\nstrict = true\n"
+        )
+        self.assertIn("line-length = 100", I.extract_toml_section(pyproj_with_plugins, "tool.ruff"))
+        self.assertNotIn("evil_plugin", I.extract_toml_section(pyproj_with_plugins, "tool.ruff"))
+        self.assertIsNone(I.safe_mypy_config(pyproj_with_plugins))
+
+        pyproj_safe = "[tool.mypy]\nstrict = true\n"
+        self.assertIn("strict = true", I.safe_mypy_config(pyproj_safe))
+
+        history = {"/src/typed.py": [(1, b"x: int = 'bad'\n")]}
+
+        def fake_run(cmd, label, **kw):
+            self.assertIn("--ignore-missing-imports", cmd)
+            self.assertIn("--follow-imports=silent", cmd)
+            staged_file = cmd[-1]
+            lines = "\n".join([
+                json.dumps({"file": staged_file, "line": 1, "column": 10, "severity": "error",
+                            "code": "assignment", "message": "Incompatible types in assignment"}),
+                json.dumps({"file": staged_file, "line": 1, "column": 1, "severity": "note",
+                            "code": "note", "message": "See docs"}),
+            ])
+            return subprocess.CompletedProcess(cmd, 1, lines, "")
+
+        with m.patch.object(I, "_select_type_checker", return_value=("mypy", ["mypy"])), \
+                m.patch.object(I, "_run_tool", side_effect=fake_run):
+            findings = I.type_checker_findings(history, 1, mypy_config_text=I.safe_mypy_config(pyproj_safe))
+
+        self.assertEqual([(f["tool"], f["sev"], f["category"], f["rule"]) for f in findings], [
+            ("mypy", "warning", "typing", "assignment"),
+            ("mypy", "note", "typing", "note"),
+        ])
+
+    def test_with_local_deduplicates_against_ci_findings(self):
+        ci = {
+            "builds": [{"id": 1}],
+            "findings": [{"path": "/a.py", "line": 4, "rule": "B006", "tool": "CI-ruff", "sev": "warning", "msg": "ci"}],
+        }
+        local = [
+            {"path": "/a.py", "line": 4, "rule": "b006", "tool": "ruff", "sev": "warning", "msg": "local dup"},
+            {"path": "/a.py", "line": 8, "rule": "S307", "tool": "ruff", "sev": "error", "msg": "local unique"},
+        ]
+        merged = I.with_local(ci, local)
+        self.assertEqual(len(merged["findings"]), 2)
+        self.assertEqual(merged["findings"][0]["tool"], "CI-ruff")
+        self.assertEqual(merged["findings"][1]["rule"], "S307")
+
+    def test_failing_tool_is_isolated_in_own_findings(self):
+        import unittest.mock as m
+        history = {"/doc.md": [(1, b"# One\n# Two\n")]}
+        iters = [{"id": 1}]
+        with m.patch.object(I, "ruff_findings", side_effect=RuntimeError("boom")), \
+                m.patch.object(I, "_find_tool", return_value=None):
+            findings = I.own_findings(history, iters)
+        self.assertTrue(any(f["rule"] == "MD-H1" for f in findings))
+
+
+class MarkdownValidation(unittest.TestCase):
+    def test_all_builtin_markdown_rules_and_exemptions(self):
+        bad_md = (
+            "# Title\n"
+            "### Skipped H2\n"
+            "Line with trailing spaces   \n"
+            "Hard break line  \n"
+            "```\n"
+            "# Not a heading inside fence\n"
+            "[not a link](missing_inside_code.md)\n"
+            "```\n"
+            "# Second H1\n"
+            "See [good](exists.md) and [broken](nope.md) and [escape](../../etc/passwd) and `inline [x](fake.md)`.\n"
+            "```python\n"
+            "x = 1"  # unclosed fence AND missing final newline
+        )
+        history = {
+            "/docs/guide.md": [(1, bad_md.encode())],
+            "/docs/exists.md": [(1, b"# Existing\n")],
+            "/CHANGELOG.md": [(1, b"# v2\n\n# v1\n")],
+        }
+        findings = I.markdown_builtin_findings(history, 1)
+        rules_on_guide = [f["rule"] for f in findings if f["path"] == "/docs/guide.md"]
+
+        self.assertIn("MD-HLEVEL", rules_on_guide)
+        self.assertIn("MD-H1", rules_on_guide)
+        self.assertIn("MD-FENCE", rules_on_guide)
+        self.assertIn("MD-UNCLOSED", rules_on_guide)
+        self.assertIn("MD-WS", rules_on_guide)
+
+        # Exactly 2 MD-LINK findings: broken nope.md and escaping ../../etc/passwd
+        # (exists.md, code-fenced link, and inline-code link are NOT flagged).
+        link_msgs = [f["msg"] for f in findings if f["path"] == "/docs/guide.md" and f["rule"] == "MD-LINK"]
+        self.assertEqual(len(link_msgs), 2)
+        self.assertTrue(any("nope.md" in m for m in link_msgs))
+        self.assertTrue(any("escapes" in m for m in link_msgs))
+
+        # 2-space hard break on line 4 is NOT flagged as MD-WS; line 3 (3 spaces) IS flagged.
+        ws_lines = [f["line"] for f in findings if f["path"] == "/docs/guide.md" and f["rule"] == "MD-WS"]
+        self.assertIn(3, ws_lines)
+        self.assertNotIn(4, ws_lines)
+
+        # CHANGELOG.md is ignored by default ignore_files.
+        self.assertFalse(any(f["path"] == "/CHANGELOG.md" for f in findings))
+
+    def test_unclosed_frontmatter_rule(self):
+        history = {"/docs/post.md": [(1, b"---\ntitle: Unclosed\nbody: text\n")]}
+        findings = I.markdown_builtin_findings(history, 1)
+        self.assertEqual([f["rule"] for f in findings], ["MD-FRONTMATTER"])
+        self.assertEqual(findings[0]["sev"], "warning")
+        self.assertEqual(findings[0]["category"], "bug")
+
+    def test_external_markdown_linter_parsing(self):
+        import subprocess
+        import unittest.mock as m
+
+        history = {"/docs/a.md": [(1, b"# Title\n")]}
+
+        def fake_run(cmd, label, **kw):
+            staged_file = cmd[-1]
+            out = f"{staged_file}:1:1: MD041: First line in file should be a top level heading\n"
+            return subprocess.CompletedProcess(cmd, 1, out, "")
+
+        with m.patch.object(I, "_select_md_external", return_value=("pymarkdownlnt", ["pymarkdown"])), \
+                m.patch.object(I, "_run_tool", side_effect=fake_run):
+            findings = I.markdown_external_findings(history, 1)
+
+        self.assertEqual(len(findings), 1)
+        self.assertEqual((findings[0]["tool"], findings[0]["rule"], findings[0]["category"]),
+                         ("markdownlint", "MD041", "docs"))
