@@ -91,6 +91,7 @@ flowchart TB
 | `pr_pull/versions.py` | Saves `versions/base/`, `versions/iter-N/`, and unified diffs in `diffs/`, with `safe_dest()` path-traversal protection. |
 | `pr_pull/analysis_config.py` | Schema validation and 4-tier discovery for `.pr_pull.json` across `ado`, `gitlab`, and `github` sections. |
 | `pr_pull/analysis.py` | Collects CI builds/pipelines/workflows, parses findings (SARIF, cppcheck XML, GCC/IAR text, C-STAT diff report, GitLab Code Quality), maps file paths back to PR files, deduplicates, and prints `--analysis-info`. |
+| `pr_pull/cstdcheck.py` | Built-in, stdlib-only C coding standards checker (46 configurable rules), stdlib YAML subset parser for `.cstdcheck.yml`, `.pr_pull.json` `cstdcheck` support, and matching `.h` header fetcher for `non-static-function`. |
 | `pr_pull/insight.py` | Computes whitespace- and reflow-aware churn, approximate cyclomatic complexity, target-branch git history, built-in local static checks, and optional `cppcheck`/`flawfinder`/`lizard` findings. |
 | `pr_pull/report.py` | Converts threads to viewer-shaped views and renders `summary.md` using provider-specific terminology. |
 | `pr_pull/post.py` | Validates draft files (`drafts-<id>.json`), formats confirmation summaries, and posts comments/replies/status updates via `provider.post_session()`. |
@@ -100,7 +101,7 @@ flowchart TB
 | Path | Responsibility |
 | --- | --- |
 | `pr_pull/viewer.py` | Builds the JSON viewer payload (`build_data`), embeds `provider` metadata, safely escapes `</script>`, and assembles `review.html` from `pr_pull/viewer/`. |
-| `pr_pull/server.py` | Threaded `127.0.0.1` HTTP server (`--serve`) providing the live viewer page and JSON API (`/api/changes`, `/api/refresh`, `/api/post`, `/api/fileat`, `/api/token`, `/api/quit`). |
+| `pr_pull/server.py` | Threaded `127.0.0.1` HTTP server (`--serve`) providing the live viewer page and JSON API (`/api/changes`, `/api/refresh`, `/api/post`, `/api/fileat`, `/api/cstdcheck`, `/api/token`, `/api/quit`). |
 | `pr_pull/viewer/page.html` | Minimal HTML shell with `__CSS__`, `__DATA__`, and `__JS__` assembly markers. |
 | `pr_pull/viewer/style.css` | Design tokens for light and `@media(prefers-color-scheme:dark)` themes (WCAG AA contrast tested) and layout styles. |
 | `pr_pull/viewer/01_core.js` | Data loader, DOM helpers, provider metadata helpers (`prov()`, `itLabel()`, `isOpenThread()`, `commitUrl()`, `historyUrl()`), and state. |
@@ -201,7 +202,7 @@ CLI flags `--analysis-step` and `--analysis-artifact` override the corresponding
 | **Credential isolation** | Tokens from environment variables or `gh`/`glab` CLIs are never written to disk. Cross-host HTTP redirects (e.g. GitHub/GitLab artifact storage presigned URLs) use a custom `urllib.request.HTTPRedirectHandler` that strips `Authorization` and `PRIVATE-TOKEN` headers whenever the host changes. |
 | **Untrusted repository/CI files** | `safe_dest()` rejects `..`, absolute paths, and escape attempts when writing PR files or extracting artifact zips. XML parsers reject DTD/entity declarations (`<!DOCTYPE` / `<!ENTITY`). Viewer JSON escapes `<`, `>`, `&` to prevent `</script>` breakout. |
 | **Accidental posting** | Drafts are staged locally first. Posting via `--serve` or `--post` always displays a human-readable summary and requires explicit user confirmation. On GitHub, inline drafts record their commit SHA and refuse to post if a force-push removed that commit or if the file is not in the PR. |
-| **Config tampering** | `/.pr_pull.json` is always fetched from the base/target commit so a PR cannot silently disable or weaken its own static analysis rules. |
+| **Config tampering** | `/.pr_pull.json` and `/.cstdcheck.yml` are always fetched from the base/target commit so a PR cannot silently disable or weaken its own static analysis or coding-standard rules. |
 
 ## Testing architecture
 

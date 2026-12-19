@@ -23,10 +23,22 @@ function fillSelects(){
 function setData(nd){
  const wasLatest=st.to===latestId();
  D=nd;prepAnalysis();
+ if(typeof syncAnalysisMenu==='function')syncAnalysisMenu();
  if(wasLatest||!D.iterations.some(i=>i.id===st.to))st.to=latestId();
  if(st.from!==0&&!D.iterations.some(i=>i.id===st.from))st.from=0;
  if(st.file>=D.files.length)st.file=-1;
  fillSelects();render();
+}
+async function runCstdcheck(btn,openAnalysis){
+ if(btn){btn.disabled=true;btn.textContent='Checking C standards...'}
+ try{
+  const nd=await call('/api/cstdcheck');
+  if(openAnalysis)st.file=-3;
+  setData(nd);
+  const cs=nd.live&&nd.live.cstdcheck;
+  const n=cs?cs.count:0;
+  flash('C standards check complete: '+n+' finding'+(n===1?'':'s')+(cs&&cs.source?' ('+cs.source+')':'')+'.');
+ }catch(e){flash(e.message,true);if(btn){btn.disabled=false;btn.textContent='Run C standards check'}}
 }
 async function quit(){
  if(!confirm('Stop the local server? Unposted drafts stay saved in this browser.'))return;

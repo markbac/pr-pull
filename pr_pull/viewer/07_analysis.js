@@ -42,9 +42,15 @@ function goToFinding(fd){
  if(n){n.scrollIntoView({block:'center'});n.classList.add('flash')}
 }
 function analysisView(m){
- const a=D.analysis;
+ const a=D.analysis,cs=D.live&&D.live.cstdcheck;
  m.append(el('h3',{},'Static analysis'));
- if(!a){m.append(el('p',{},'No analysis data. Run with --analysis.'));return}
+ if(cs&&cs.available){
+  const btn=el('button',{class:cs.ran?'':'primary',onclick:()=>runCstdcheck(btn,false)},cs.ran?'Re-run C standards check':'Run C standards check');
+  const note=cs.ran?('cstdcheck: '+cs.count+' finding'+(cs.count===1?'':'s')+(cs.source?' ('+cs.source+')':''))
+   :'Check .c and .h files against C coding standards (.cstdcheck.yml, .pr_pull.json, or defaults).';
+  m.append(el('div',{style:'display:flex;gap:10px;align-items:center;margin:6px 0 10px'},btn,el('span',{class:'mut'},note)));
+ }
+ if(!a){m.append(el('p',{},'No analysis data. Run with --analysis'+(cs&&cs.available?', or click Run C standards check above.':'.')));return}
  m.append(...a.builds.map(b=>el('div',{class:'mut'},'Build ',el('a',{href:b.url,target:'_blank',rel:'noopener'},b.number||String(b.id)),' ('+b.pipeline+') '+b.result+' · '+(b.iter!=null?itLabel(b.iter):prov().iter+' unknown'))));
  const iters=[...new Set([...a.builds.filter(b=>b.iter!=null).map(b=>b.iter),...a.findings.filter(f=>f.local).map(f=>f.iter)])].sort((x,y)=>x-y);
  if(st.anf.iter==null||!iters.includes(st.anf.iter))st.anf.iter=iters.length?iters[iters.length-1]:null;

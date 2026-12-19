@@ -4,9 +4,9 @@ function render(){
  $('#bar').classList.toggle('idle',st.file<0);$('#cmp').title=st.file<0?'These controls apply when a file is open':'';
  if($('#ansum'))$('#ansum').textContent='Analysis · '+(st.an==='off'?'hidden':({error:'High',warning:'High+medium',all:'All'})[st.anf.sev])+' ▾';
  $('#hd-drafts').textContent='Drafts ('+drafts.length+')';$('#hd-drafts').className=drafts.length?'pri':'';
- const top=$('#top'),nav=$('#files');
+ const top=$('#top'),nav=$('#files'),cs=D.live&&D.live.cstdcheck;
  top.replaceChildren(...[el('div',{class:'nv'+(st.file===-1?' sel':''),onclick:()=>{st.file=-1;render()}},'Overview'),
-  D.analysis?el('div',{class:'nv'+(st.file===-3?' sel':''),onclick:()=>{st.file=-3;render()}},'Analysis ',el('span',{class:'mut'},'('+D.analysis.findings.length+')')):null,
+  (D.analysis||(cs&&cs.available))?el('div',{class:'nv'+(st.file===-3?' sel':''),onclick:()=>{st.file=-3;render()}},'Analysis ',el('span',{class:'mut'},'('+(D.analysis?D.analysis.findings.length:0)+')')):null,
   el('div',{class:'nv'+(st.file===-5?' sel':''),onclick:()=>{st.file=-5;render()}},'Suggestions ',el('span',{class:'mut'},'('+sugOpen().length+')')),
   el('div',{class:'nv'+(st.file===-4?' sel':''),onclick:()=>{st.file=-4;render()}},'Search ',el('span',{class:'mut'},'(/)')),
   el('div',{class:'nv'+(st.file===-2?' sel':''),onclick:()=>{st.file=-2;render()}},'Drafts ',el('span',{class:'mut'},'('+drafts.length+')'))].filter(Boolean));
@@ -68,6 +68,34 @@ function render(){
  m.append(el('h3',{},'Comments on this file ('+ts.length+')'));
  ts.forEach(t=>m.append(commentBlock(t,false),el('button',{onclick:()=>jump(t)},'Show in diff')));
 }
+function syncAnalysisMenu(){
+ const P=prov(),cs=D.live&&D.live.cstdcheck;
+ if(D.analysis&&!$('#ansum')){
+  const noa=$('#no-analysis');if(noa)noa.remove();
+  const menu=el('details',{class:'menu'},el('summary',{id:'ansum',title:'Where static analysis findings appear, and which'},'Analysis'),
+   el('div',{class:'pop'},
+    el('label',{},'Placement ',el('select',{id:'an',title:'Where to place findings in the diff'},[['changed','on changed lines'],['all','on all lines'],['off','nowhere']].map(([v,l])=>el('option',{value:v},l)))),
+    el('label',{},'Severity ',el('select',{id:'sev'},[['error','High'],['warning','High and medium'],['all','All incl. low']].map(([v,l])=>el('option',{value:v},l)))),
+    el('label',{},'Category ',el('select',{id:'cat'})),
+    ...(hasStatus()?[el('label',{},'Status ',el('select',{id:'show',title:'New in this '+P.request+', changed, or already there'},SHOW().map(([v,l])=>el('option',{value:v},l))))]:[])));
+  $('#hacts').prepend(menu);
+  $('#sev').onchange=e=>{st.anf.sev=e.target.value;render()};
+  $('#cat').onchange=e=>{st.anf.cat=e.target.value;render()};
+  if($('#show'))$('#show').onchange=e=>{st.show=e.target.value;render()};
+  $('#an').onchange=e=>{st.an=e.target.value;render()};
+ }else if(D.analysis&&$('#ansum')&&hasStatus()&&!$('#show')){
+  const pop=$('#ansum').nextElementSibling;
+  if(pop){pop.append(el('label',{},'Status ',el('select',{id:'show',title:'New in this '+P.request+', changed, or already there'},SHOW().map(([v,l])=>el('option',{value:v},l)))));$('#show').onchange=e=>{st.show=e.target.value;render()}}
+ }
+ const hb=$('#hd-cstd');
+ if(cs&&cs.available&&!cs.ran){
+  if(!hb){
+   const btn=el('button',{id:'hd-cstd',title:'Run C coding standards check on .c and .h files',onclick:()=>runCstdcheck(btn,true)},'C standards');
+   const draftsBtn=$('#hd-drafts');
+   if(draftsBtn)draftsBtn.before(btn);else $('#hacts').prepend(btn);
+  }
+ }else if(hb){hb.remove()}
+}
 function init(){
  const P=prov();
  document.title=P.request+' '+D.pr.id+' review';
@@ -87,19 +115,13 @@ function init(){
    chip('wd',' Word highlights','Mark the words that changed inside a changed line'),
    chip('full',' Whole file','Show every line, not just changes and context')),
   el('span',{class:'sp'}),
-  D.analysis?el('details',{class:'menu'},el('summary',{id:'ansum',title:'Where static analysis findings appear, and which'},'Analysis'),
-   el('div',{class:'pop'},
-    el('label',{},'Placement ',el('select',{id:'an',title:'Where to place findings in the diff'},[['changed','on changed lines'],['all','on all lines'],['off','nowhere']].map(([v,l])=>el('option',{value:v},l)))),
-    el('label',{},'Severity ',el('select',{id:'sev'},[['error','High'],['warning','High and medium'],['all','All incl. low']].map(([v,l])=>el('option',{value:v},l)))),
-    el('label',{},'Category ',el('select',{id:'cat'})),
-    ...(hasStatus()?[el('label',{},'Status ',el('select',{id:'show',title:'New in this '+P.request+', changed, or already there'},SHOW().map(([v,l])=>el('option',{value:v},l))))]:[]))):
-   el('span',{class:'mut',title:P.build_hint},'No static analysis'));
- const am=$('#bar details.menu');if(am)$('#hacts').prepend(am);
+  D.analysis?null:el('span',{id:'no-analysis',class:'mut',title:P.build_hint},'No static analysis'));
  $('#hacts').append(...[D.live?el('label',{class:'chip',title:'Every minute, check the server for new pushes, comments and '+P.changes_label+' and offer to pull them'},el('input',{type:'checkbox',id:'watch'}),' Watch server'):null,
   D.live?el('button',{onclick:refreshNow,title:'Pull any new pushes, comments, '+P.changes_label+' and builds from the server now'},'Pull updates'):null,
   el('button',{onclick:()=>$('#help').classList.toggle('on'),title:'Keyboard shortcuts'},'?'),D.live?el('button',{class:'danger',onclick:quit},'Quit server'):null].filter(Boolean));
  document.addEventListener('click',e=>document.querySelectorAll('details.menu[open]').forEach(d=>{if(!d.contains(e.target))d.removeAttribute('open')}));
  prepAnalysis();
+ syncAnalysisMenu();
  fillSelects();
  $('#hd-drafts').onclick=()=>{st.file=-2;render()};
  $('#from').onchange=e=>{st.from=+e.target.value;render()};
@@ -109,10 +131,6 @@ function init(){
  $('#rf').onchange=e=>{st.rf=e.target.checked;render()};
  $('#wd').onchange=e=>{st.wd=e.target.checked;render()};
  $('#full').onchange=e=>{st.full=e.target.checked;render()};
- if($('#sev'))$('#sev').onchange=e=>{st.anf.sev=e.target.value;render()};
- if($('#cat'))$('#cat').onchange=e=>{st.anf.cat=e.target.value;render()};
- if($('#show'))$('#show').onchange=e=>{st.show=e.target.value;render()};
- if($('#an'))$('#an').onchange=e=>{st.an=e.target.value;render()};
  $('#q').oninput=e=>{st.q=e.target.value.toLowerCase();render()};
  $('#hrev').onchange=e=>{st.hideRev=e.target.checked;render()};
  document.addEventListener('keydown',e=>{

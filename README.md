@@ -60,7 +60,7 @@ by your user profile permissions only, so use a short-lived, narrowly scoped tok
 ## Layout
 
 - `pr_pull.py`, `pr_pull.ps1`: launchers
-- `pr_pull/`: the package (`providers/{base,ado,gitlab,github}`, `config`, `pull`, `versions`, `analysis`, `analysis_config`, `insight`, `report`, `post`, `server`, `viewer`, `update`)
+- `pr_pull/`: the package (`providers/{base,ado,gitlab,github}`, `config`, `pull`, `versions`, `analysis`, `analysis_config`, `cstdcheck`, `insight`, `report`, `post`, `server`, `viewer`, `update`)
 - `pr_pull/viewer/`: page template, stylesheet and numbered JavaScript parts, assembled into one page
 - `docs/`: [User Guide](docs/user-guide.md), [Architecture](docs/architecture.md), and screenshots (`docs/images/`)
 - `tests/`: unit and end-to-end tests against fake Azure DevOps, GitHub and GitLab servers
@@ -119,6 +119,14 @@ Alongside the built-in checks, the tool runs these on the latest version of the 
 `pr_pull.ps1` installs lizard and flawfinder for the current user the first time it runs (`pip install --user`), and carries on without them if that fails. Set `PR_PULL_NO_INSTALL=1` (or `ADO_PR_PULL_NO_INSTALL=1`) to stop it trying. From Python, `python pr_pull.py --install-tools` does the same.
 
 Their findings appear on the Analysis page under their own tool names, with the same Category, Severity and "new in this PR" filters as the pipeline results.
+
+## Built-in C coding standards checker (`cstdcheck`)
+
+`pr_pull` includes a zero-dependency C coding standards checker covering 46 configurable rules (file organisation, Doxygen headers/tags, layout, braces, naming, statements, switch fallthrough, pointer checks, and `/* cstd-allow: ... */` waivers).
+
+- **Opt-in by config:** Runs automatically on `.c` and `.h` files whenever the repository's base/target commit (or your settings folder) has a `/.cstdcheck.yml` file or a `"cstdcheck"` section in `/.pr_pull.json`. Both YAML and JSON are parsed with the Python standard library only.
+- **On-demand from CLI or UI:** Pass `--cstdcheck` (or `--cstdcheck-config FILE`), or click **C standards** / **Run C standards check** directly in the `--serve` web UI. Use `--print-cstdcheck-config > .cstdcheck.yml` to generate a fully commented starter config.
+- **Accurate header checks:** When checking `.c` files for `non-static-function`, `pr_pull` automatically fetches matching sibling and locally `#include`d `.h` files from the PR commit even if those headers were not modified in the PR.
 
 ## Static analysis config (`.pr_pull.json`)
 

@@ -9,6 +9,7 @@ CONFIG_FILENAME = ".pr_pull.json"
 DEFAULT_ARTIFACT_RE = r"(?i)analy|lint|sarif|static|cppcheck|tidy|misra|polyspace|codeql|scan|report"
 
 PROVIDERS = ("ado", "gitlab", "github")
+OPTIONAL_SECTIONS = ("cstdcheck",)
 PARSERS = ("auto", "sarif", "cppcheck", "text", "cstat", "codequality")
 
 _ALLOWED_SECTION_KEYS = {
@@ -129,6 +130,19 @@ def default_config(provider="ado", source="built-in defaults (no .pr_pull.json f
     }
 
 
+def _parse_cstdcheck_section(raw, source):
+    if raw is None or isinstance(raw, bool):
+        return raw
+    if not isinstance(raw, dict):
+        raise AnalysisConfigError(f"{source}: cstdcheck must be a JSON object, boolean or null.")
+    from .cstdcheck import Config as CstdConfig, ConfigError as CstdConfigError
+    try:
+        CstdConfig(raw)
+    except CstdConfigError as e:
+        raise AnalysisConfigError(f"{source}: cstdcheck: {e}.") from e
+    return raw
+
+
 def parse_config_text(text, source="<config>"):
     """Parse and validate a .pr_pull.json document. Returns {provider_name: config_dict}."""
     try:
@@ -137,13 +151,20 @@ def parse_config_text(text, source="<config>"):
         raise AnalysisConfigError(f"{source}: invalid JSON ({e}).") from e
     if not isinstance(doc, dict):
         raise AnalysisConfigError(f"{source}: top-level value must be a JSON object.")
-    unknown = sorted(set(doc) - set(PROVIDERS))
+    allowed_top = set(PROVIDERS) | set(OPTIONAL_SECTIONS)
+    unknown = sorted(set(doc) - allowed_top)
     if unknown:
         raise AnalysisConfigError(
             f"{source}: unknown provider section(s) {', '.join(unknown)} "
             f"(allowed: {', '.join(PROVIDERS)})."
         )
-    return {name: _parse_provider_section(name, raw, source) for name, raw in doc.items()}
+    out = {}
+    for name, raw in doc.items():
+        if name == "cstdcheck":
+            _parse_cstdcheck_section(raw, source)
+        else:
+            out[name] = _parse_provider_section(name, raw, source)
+    return out
 
 
 def load_config_file(path):
