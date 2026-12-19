@@ -4,33 +4,12 @@ import difflib
 from .progress import track
 
 
-def changed_files(api, pr_id, iteration, compare_to=None):
-    """Files changed in an iteration: against the base, or against another iteration."""
-    entries, skip = [], 0
-    extra = {"$compareTo": compare_to} if compare_to else {}
-    while True:
-        d = api.json(f"pullRequests/{pr_id}/iterations/{iteration}/changes",
-                     **{"$top": 1000, "$skip": skip, **extra})
-        entries += d.get("changeEntries", [])
-        skip = d.get("nextSkip", 0)
-        if not skip:
-            return entries
-
-
 def safe_dest(root, repo_path):
     """Map a repo path under root, refusing anything that escapes it."""
     parts = [p for p in repo_path.split("/") if p]
     if not parts or ".." in parts:
         return None
     return root.joinpath(*parts)
-
-
-def source_version(api, repo_path, commit):
-    """File contents at a commit, or None if the file does not exist there."""
-    return api.raw("items", path=repo_path, download="true", missing_ok=True,
-                   **{"$format": "octetstream",
-                      "versionDescriptor.version": commit,
-                      "versionDescriptor.versionType": "commit"})
 
 
 def diff_text(path, old, new):
@@ -50,22 +29,22 @@ def write_text(path, lines):
         f.writelines(lines)
 
 
-def save_versions(api, pr_id, iterations, out):
+def save_versions(provider, pr_id, iterations, out):
     """Write the original and each iteration's changed files, plus diffs between steps."""
+    from .providers import as_provider
+    provider = as_provider(provider)
     versions, diffs = out / "versions", out / "diffs"
-    base_commit = iterations[0]["commonRefCommit"]["commitId"]
+    base_commit = iterations[0]["base_commit"]
     per_iter = []
     for i, it in track(list(enumerate(iterations)), "Listing changes"):
-        entries = changed_files(api, pr_id, it["id"], iterations[i - 1]["id"] if i else None)
-        kept = [c for c in entries if c.get("item") and not c["item"].get("isFolder") and c["item"].get("path")]
-        if len(kept) < len([c for c in entries if c.get("item") and not c["item"].get("isFolder")]):
-            print("  note: skipped change entries that have no file path (for example a submodule)")
+        kept = provider.list_changes(pr_id, it["id"], iterations[i - 1]["id"] if i else None,
+                                     warn_skipped=True)
         per_iter.append(kept)
 
     original = {}
     for entries in per_iter:
         for c in entries:
-            original.setdefault(c["item"]["path"], c.get("originalPath") or c["item"]["path"])
+            original.setdefault(c["path"], c["original_path"] or c["path"])
 
     def store(label, repo_path, data):
         dest = safe_dest(versions / label, repo_path)
@@ -75,7 +54,7 @@ def save_versions(api, pr_id, iterations, out):
 
     base, last, history = {}, {}, {}
     for path, orig in track(sorted(original.items()), "Original versions"):
-        base[path] = last[path] = source_version(api, orig, base_commit)
+        base[path] = last[path] = provider.read_file(orig, base_commit)
         store("base", path, base[path])
         history[path] = [(0, base[path])]
 
@@ -83,9 +62,8 @@ def save_versions(api, pr_id, iterations, out):
     for n, (it, entries) in track(list(enumerate(zip(iterations, per_iter), start=1)), "Iteration versions"):
         label, patch = f"iter-{it['id']}", []
         for c in entries:
-            path = c["item"]["path"]
-            new = None if "delete" in c["changeType"] else source_version(
-                api, path, it["sourceRefCommit"]["commitId"])
+            path = c["path"]
+            new = None if "delete" in c["change"] else provider.read_file(path, it["commit"])
             store(label, path, new)
             patch += diff_text(path, last.get(path), new)
             last[path] = new

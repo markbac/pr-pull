@@ -3,28 +3,27 @@ import json
 from pathlib import Path
 
 from . import __date__, __version__
-from .report import VOTES, short_ref
 
 VIEWER_DIR = Path(__file__).with_name("viewer")
 
 
 def build_data(pr, iterations, files, history, views, repo_label, analysis=None, stats=None):
     """Everything the viewer page shows, as a JSON-able dict."""
-    kinds = {c["item"]["path"]: c["changeType"] for c in files}
-    tids = {c["item"]["path"]: c.get("changeTrackingId") for c in files}
+    kinds = {c["path"]: c["change"] for c in files}
+    tids = {c["path"]: c.get("tracking_id") for c in files}
 
     def text(data):
         return None if data is None else data.decode("utf-8", "replace")
 
     data = {
-        "pr": {"id": pr["pullRequestId"], "title": pr["title"], "status": pr["status"],
-               "author": pr["createdBy"]["displayName"], "created": pr["creationDate"],
-               "source": short_ref(pr["sourceRefName"]), "target": short_ref(pr["targetRefName"]),
+        "pr": {"id": pr["id"], "title": pr["title"], "status": pr["status"],
+               "author": pr["author"], "created": pr["created"],
+               "source": pr["source"], "target": pr["target"],
                "description": pr.get("description") or "", "repo": repo_label,
-               "reviewers": [{"n": r["displayName"], "vote": VOTES.get(r.get("vote", 0), str(r.get("vote"))),
-                              "req": bool(r.get("isRequired"))} for r in pr.get("reviewers", [])]},
-        "iterations": [{"id": it["id"], "date": it.get("createdDate", "")[:16].replace("T", " "),
-                        "commit": (it.get("sourceRefCommit") or {}).get("commitId", "")[:8],
+               "reviewers": [{"n": r["name"], "vote": r["vote"], "req": bool(r.get("required"))}
+                             for r in pr.get("reviewers", [])]},
+        "iterations": [{"id": it["id"], "date": (it.get("created") or "")[:16].replace("T", " "),
+                        "commit": (it.get("commit") or "")[:8],
                         "desc": (it.get("description") or "").strip()} for it in iterations],
         "files": [{"path": path, "change": kinds.get(path, "edit"), "tid": tids.get(path),
                    "binary": any(d and b"\0" in d for _, d in vs),

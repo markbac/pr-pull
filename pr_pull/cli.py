@@ -22,16 +22,15 @@ it is saved. Standard library only.
 """
 import argparse
 import re
-import urllib.parse
 from datetime import datetime
 from pathlib import Path
 
 from . import __date__, __version__, update
 from .analysis import DEFAULT_ARTIFACT_RE, info
+from .config import add_repo, load_repos, repo_url_for
 from .insight import with_local
-from .api import Api, parse_target
-from .config import add_repo, load_repos, obtain_pat, repo_url_for
 from .post import post_main
+from .providers import open_provider, set_provider_pat
 from .pull import pull
 from .server import serve
 from .viewer import write_html
@@ -113,11 +112,10 @@ def main():
                 ap.error("no repo saved to take the server from: give a PR or repo URL as well, "
                          "or use --add-repo NAME <URL> first")
             ap.error("give a pull request URL or number, or save a repo with --add-repo NAME <URL>")
-        host = urllib.parse.urlparse(base).netloc
         if args.set_pat:
-            obtain_pat(host, "ADO_PAT", f"Personal access token for {host}", True)
+            set_provider_pat(base, write=False)
         if args.set_write_pat:
-            obtain_pat(host + "#write", "ADO_PAT_WRITE", f"Write token for {host}", True)
+            set_provider_pat(base, write=True)
         if not (args.set_pat or args.set_write_pat or args.add_repo):
             ap.error("give a pull request URL or number, or use --set-pat")
         return
@@ -129,17 +127,14 @@ def main():
         raise SystemExit(0 if ok else 1)
     if not args.no_update_check and (note := update.notice()):
         print(note)
-    collection, project, repo, pr_id = parse_target(args.pr, base)
-    host = urllib.parse.urlparse(collection).netloc
     if args.post:
-        post_main(args, collection, project, repo, pr_id, host)
+        post_main(args, args.pr, base)
         return
-    pat, source = obtain_pat(host, "ADO_PAT", f"Personal access token for {host}", args.set_pat)
-    api = Api(collection, project, repo, pat, args.api_version, host, source)
+    provider, pr_id = open_provider(args.pr, base, api_version=args.api_version,
+                                    force_new_pat=args.set_pat)
 
     if args.analysis_info:
-        info(api, api.json(f"pullRequests/{pr_id}"), pr_id,
-             api.json(f"pullRequests/{pr_id}/iterations")["value"])
+        info(provider, provider.get_pr(pr_id), pr_id, provider.list_iterations(pr_id))
         return
 
     analysis = None
@@ -153,11 +148,10 @@ def main():
     out = Path(args.out or f"pr-{pr_id}")
     if args.keep_history:
         out = out / datetime.now().strftime("%Y%m%d-%H%M%S")
-    bundle = pull(api, pr_id, out, args.versions or args.html or args.serve, analysis)
+    bundle = pull(provider, pr_id, out, args.versions or args.html or args.serve, analysis)
     if args.html:
         write_html(out, bundle["pr"], bundle["iterations"], bundle["entries"],
-                   bundle["history"], bundle["views"], f"{project}/{repo}",
+                   bundle["history"], bundle["views"], provider.repo_label,
                    with_local(bundle.get("analysis"), bundle.get("local")), bundle.get("stats"))
     if args.serve:
-        serve(api, collection, project, repo, pr_id, args.api_version, host, out, bundle,
-              args.port, not args.no_open, analysis)
+        serve(provider, pr_id, out, bundle, args.port, not args.no_open, analysis)

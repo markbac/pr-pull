@@ -1,6 +1,5 @@
 """Local web UI: serves the viewer on 127.0.0.1 and posts comments upstream from the browser."""
 import json
-import os
 import re
 import secrets
 import threading
@@ -10,12 +9,10 @@ from urllib.parse import parse_qs, urlparse
 
 from .analysis import collect
 from .insight import with_local
-from .api import Api, PostError
-from .config import load_pat, save_pat
 from .post import check_draft, post_draft
+from .providers import PostError, Provider, as_provider
 from .pull import pull, write_reports
 from .report import thread_views
-from .versions import source_version
 from .viewer import build_data, render_page
 
 MAX_BODY = 2_000_000
@@ -24,67 +21,68 @@ MAX_BODY = 2_000_000
 class State:
     """Everything the web handlers share. Handlers run one at a time under `lock`."""
 
-    def __init__(self, api, collection, project, repo, pr_id, version, host, out, bundle,
-                 analysis=None):
-        self.api, self.collection, self.project, self.repo = api, collection, project, repo
-        self.pr_id, self.version, self.host, self.out = pr_id, version, host, out
+    def __init__(self, provider, *args, analysis=None):
+        # Accept both State(provider, pr_id, out, bundle, analysis=None)
+        # and the legacy State(api, collection, project, repo, pr_id, version, host, out, bundle, analysis=None).
+        if isinstance(provider, Provider):
+            pr_id, out, bundle = args[:3]
+            if len(args) > 3:
+                analysis = args[3]
+            self.provider = provider
+        else:
+            _, project, repo, pr_id, _, _, out, bundle = args[:8]
+            if len(args) > 8:
+                analysis = args[8]
+            self.provider = as_provider(provider, repo_label=f"{project}/{repo}")
+
+        self.pr_id, self.out = pr_id, out
         self.bundle, self.analysis = bundle, analysis
         self.token = secrets.token_urlsafe(24)  # page and API calls need this
         self.lock = threading.Lock()
-        self.write_api = None
-        # a separate write token if there is one, otherwise the main token
-        self.set_write_token(os.environ.get("ADO_PAT_WRITE") or load_pat(host + "#write")
-                             or api.pat)
-
-    def _api(self, pat):
-        # source "web": a rejected token is reported to the browser, never prompted for
-        return Api(self.collection, self.project, self.repo, pat, self.version,
-                   self.host + "#write", "web", "ADO_PAT_WRITE")
-
-    def set_write_token(self, pat):
-        self.write_api = self._api(pat) if pat else None
+        self.write_provider = self.provider.default_write_provider()
 
     def data(self):
         b = self.bundle
         d = build_data(b["pr"], b["iterations"], b["entries"], b["history"], b["views"],
-                       f"{self.project}/{self.repo}", with_local(b.get("analysis"), b.get("local")),
+                       self.provider.repo_label, with_local(b.get("analysis"), b.get("local")),
                        b.get("stats"))
-        d["live"] = {"token": self.token, "hasWriteToken": self.write_api is not None}
+        d["live"] = {"token": self.token, "hasWriteToken": self.write_provider is not None}
         return d
 
     def refresh(self):
         """Re-read the PR. New pushes trigger a full pull, otherwise only the comments."""
         b = self.bundle
-        iterations = self.api.json(f"pullRequests/{self.pr_id}/iterations")["value"]
+        iterations = self.provider.list_iterations(self.pr_id)
 
         def sig(its):
-            return [(i["id"], (i.get("sourceRefCommit") or {}).get("commitId")) for i in its]
+            return [(i["id"], i["commit"]) for i in its]
 
         if sig(iterations) != sig(b["iterations"]):
-            self.bundle = pull(self.api, self.pr_id, self.out, True, self.analysis)
+            self.bundle = pull(self.provider, self.pr_id, self.out, True, self.analysis)
             return
-        threads = self.api.json(f"pullRequests/{self.pr_id}/threads")["value"]
-        b.update(pr=self.api.json(f"pullRequests/{self.pr_id}"), threads=threads,
-                 views=thread_views(threads, iterations[-1]["id"]))
+        threads = self.provider.list_threads(self.pr_id, iterations[-1]["id"])
+        pr = self.provider.get_pr(self.pr_id)
+        b.update(pr=pr, threads=threads,
+                 raw_pr=self.provider.raw_pr(pr),
+                 raw_threads=self.provider.raw_threads(threads),
+                 views=thread_views(threads))
         if self.analysis is not None:  # builds may have finished since the last look
-            b["analysis"] = collect(self.api, b["pr"], self.pr_id, iterations, b["entries"],
+            b["analysis"] = collect(self.provider, b["pr"], self.pr_id, iterations, b["entries"],
                                     self.analysis, self.out)
         write_reports(self.out, b)
 
-    VOTES = {10: "approved", 5: "approved with suggestions", 0: "no vote", -5: "waiting for the author", -10: "rejected"}
-
     def changes(self):
-        """What the server has that this page does not, as short phrases. Three small requests."""
+        """What the server has that this page does not, as short phrases."""
         b, items = self.bundle, []
-        iterations = self.api.json(f"pullRequests/{self.pr_id}/iterations")["value"]
-        old = {i["id"]: (i.get("sourceRefCommit") or {}).get("commitId") for i in b["iterations"]}
-        pushed = [i["id"] for i in iterations if old.get(i["id"]) != (i.get("sourceRefCommit") or {}).get("commitId")]
+        iterations = self.provider.list_iterations(self.pr_id)
+        old = {i["id"]: i["commit"] for i in b["iterations"]}
+        pushed = [i["id"] for i in iterations if old.get(i["id"]) != i["commit"]]
         if pushed:
             items.append(f"{len(pushed)} new push{'es' if len(pushed) > 1 else ''} (iteration {pushed[-1]})")
-        threads = self.api.json(f"pullRequests/{self.pr_id}/threads")["value"]
+        threads = self.provider.list_threads(self.pr_id, iterations[-1]["id"])
         before = {v["id"]: v for v in b["views"]}
         new_threads = replies = moved = 0
-        for v in thread_views(threads, iterations[-1]["id"]):
+        for v in thread_views(threads):
             was = before.get(v["id"])
             if was is None:
                 new_threads += 1
@@ -97,14 +95,14 @@ class State:
             items.append(f"{replies} new repl{'ies' if replies > 1 else 'y'}")
         if moved:
             items.append(f"{moved} thread status change{'s' if moved > 1 else ''}")
-        pr = self.api.json(f"pullRequests/{self.pr_id}")
+        pr = self.provider.get_pr(self.pr_id)
         if pr.get("status") != b["pr"].get("status"):
             items.append(f"PR is now {pr.get('status')}")
-        votes = {r.get("displayName"): r.get("vote", 0) for r in pr.get("reviewers", [])}
-        was_votes = {r.get("displayName"): r.get("vote", 0) for r in b["pr"].get("reviewers", [])}
+        votes = {r["name"]: r["vote"] for r in pr.get("reviewers", [])}
+        was_votes = {r["name"]: r["vote"] for r in b["pr"].get("reviewers", [])}
         for who, vote in votes.items():
-            if was_votes.get(who, 0) != vote:
-                items.append(f"{who}: {self.VOTES.get(vote, vote)}")
+            if was_votes.get(who) != vote:
+                items.append(f"{who}: {vote}")
         return items
 
     # ----- API routes: each takes the JSON body and returns a JSON-able result -----
@@ -124,10 +122,10 @@ class State:
     def api_fileat(self, body):
         """Text of one of the PR's files at a commit, for comparing with the PR."""
         path, commit = body.get("path"), body.get("commit")
-        known = {c["item"]["path"] for c in self.bundle["entries"]}
+        known = {c["path"] for c in self.bundle["entries"]}
         if path not in known or not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
             raise PostError("Unknown file or commit.")
-        data = source_version(self.api, path, commit)
+        data = self.provider.read_file(path, commit)
         if data is None:
             return {"text": None}
         return {"text": None if b"\0" in data else data.decode("utf-8", "replace")}
@@ -136,29 +134,26 @@ class State:
         token = body.get("token")
         if not isinstance(token, str) or not token.strip():
             raise PostError("Enter a token.")
-        token = token.strip()
-        self._api(token).json(f"pullRequests/{self.pr_id}/threads")  # rejected -> PostError
-        self.set_write_token(token)
-        if body.get("remember") is True:
-            save_pat(self.host + "#write", token)
+        self.write_provider = self.provider.with_write_token(
+            token.strip(), remember=body.get("remember") is True, verify_pr_id=self.pr_id)
         return {"ok": True}
 
     def api_post(self, body):
-        if self.write_api is None:
+        if self.write_provider is None:
             raise PostError("Enter a write token first.")
         drafts = body.get("drafts")
         if not isinstance(drafts, list) or not drafts or len(drafts) > 200:
             raise PostError("Nothing to post.")
-        threads = {t["id"]: t for t in
-                   self.write_api.json(f"pullRequests/{self.pr_id}/threads")["value"]}
+        threads = {t["id"]: t for t in self.write_provider.list_threads(self.pr_id, 0)}
+        statuses = self.provider.valid_statuses or None
         results = []
         for d in drafts:
-            error, partial = check_draft(d), False
+            error, partial = check_draft(d, statuses=statuses), False
             if not error and d["kind"] == "reply" and d["threadId"] not in threads:
                 error = "Thread not found on this PR."
             if not error:
                 try:
-                    post_draft(self.write_api, self.pr_id, d, threads)
+                    post_draft(self.write_provider, self.pr_id, d, threads)
                 except PostError as e:
                     error, partial = str(e), bool(getattr(e, "partial", False))
             results.append({"ok": error is None, "error": error, "partial": partial})
@@ -233,10 +228,10 @@ def make_handler(state):
     return Handler
 
 
-def serve(api, collection, project, repo, pr_id, version, host, out, bundle, port, open_browser,
-          analysis=None):
-    api.source = "web"  # an expired read token is reported in the page, not prompted for
-    state = State(api, collection, project, repo, pr_id, version, host, out, bundle, analysis)
+def serve(provider, pr_id, out, bundle, port, open_browser, analysis=None):
+    provider = as_provider(provider)
+    provider.set_web_mode()  # an expired read token is reported in the page, not prompted for
+    state = State(provider, pr_id, out, bundle, analysis=analysis)
     for candidate in range(port, port + 20):
         try:
             server = ThreadingHTTPServer(("127.0.0.1", candidate), make_handler(state))

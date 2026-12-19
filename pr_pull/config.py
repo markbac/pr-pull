@@ -3,7 +3,6 @@ import getpass
 import json
 import os
 import sys
-import urllib.parse
 from pathlib import Path
 
 
@@ -83,11 +82,8 @@ def load_repos():
 
 def add_repo(name, url):
     """Save a repo URL (a PR URL is trimmed back to the repo) and make it the default."""
-    u = urllib.parse.urlparse(url)
-    parts = [p for p in u.path.split("/") if p]
-    if "_git" not in parts or parts.index("_git") + 1 >= len(parts):
-        sys.exit("That does not look like a repo URL (expected .../_git/<repo>).")
-    repo_url = f"{u.scheme}://{u.netloc}/" + "/".join(parts[:parts.index("_git") + 2])
+    from .providers import normalize_repo_url
+    repo_url = normalize_repo_url(url)
     cfg = load_repos()
     cfg["repos"][name] = repo_url
     cfg["default"] = name
