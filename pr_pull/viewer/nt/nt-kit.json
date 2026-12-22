@@ -1,8 +1,8 @@
 {
-  "version": "1.2.0",
+  "version": "1.3.0",
   "files": {
-    "nt.css": "14020051e55e262dcd01e5530dcb53d85e6484750607fd4ac389dccc3fddbf0e",
-    "nt.js": "1712f02595ae911772a198a040aa86219cb8ba3fcdb4300d89814b93a83374f7",
+    "nt.css": "671d3c9d9fba016b8c466d8bd63c88b21fa3bef71351eb333db117bfde30a0d0",
+    "nt.js": "464564b460e93a5208598e6d70f928e851e95f6b4aef39bd5b76a5655bdbbfc0",
     "nt-icon.svg": "b4656e21fbe9436bcdcd30775de6d0959ec4d5331e5e837f490ed37b7ed95bda",
     "nt-icon-192.png": "2ff6b3f9fee6ee69e0ea0834f277d8fa74791f3ea74447e80fef4d391d22a544",
     "nt-icon-512.png": "7e2517acfd549e38d6a5e5fc8b5264ac775a70d27dcccc2171892d092d801001"

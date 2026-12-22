@@ -1,6 +1,8 @@
 <!doctype html>
 <html lang="en-GB" data-app-type="tool"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>PR review</title>
 <meta name="nt-app-version" content="__VERSION__">
+<meta name="nt-app-date" content="__DATE__">
+<meta name="nt-app-help" content="#help-btn">
 <meta name="description" content="Review pull and merge requests from Azure DevOps Server, GitHub and GitLab locally.">
 <style>
 __NTCSS__
@@ -19,6 +21,12 @@ __CSS__
 <button type="button" class="nt-icon-btn" data-nt-appearance aria-label="Appearance" title="Appearance">◐</button>
 <button type="button" class="nt-icon-btn nt-suite-mark" data-nt-about aria-label="About" title="About"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 25V7l5.1 5.6M23.5 7v18l-5.1-5.6"/><circle cx="16" cy="16" r="3.4"/><ellipse cx="16" cy="16" rx="13.4" ry="5" transform="rotate(-24 16 16)" stroke="var(--nt-accent)" stroke-width="1.8"/></svg></button>
 </header>
+<template id="nt-about-more"><ul>
+<li>This review is one self-contained file: it opens offline and loads nothing from other sites.</li>
+<li>The pull request, its versions and comments were copied from the server when pr-pull ran.</li>
+<li>The About view in Help lists the versions and the analysers that ran.</li>
+<li>Press <kbd>?</kbd> for help and keyboard shortcuts.</li>
+</ul></template>
 <div id="msg"></div>
 <div id="upd"></div>
 <div id="bar"></div>

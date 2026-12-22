@@ -95,7 +95,7 @@ def render_page(data):
     mid2, tail = rest.split("__JS__", 1)
     # The head holds only the template, so its markers can be filled in directly: the shared
     # Neutralino UI kit (copied into viewer/nt/ by the kit's sync tool) and the version for About.
-    head = (head.replace("__VERSION__", __version__)
+    head = (head.replace("__VERSION__", __version__).replace("__DATE__", __date__)
             .replace("__NTCSS__", _read("nt/nt.css"))
             .replace("__NTJS__", _read("nt/nt.js")))
     return head + _read("style.css") + mid + payload + mid2 + js + tail
