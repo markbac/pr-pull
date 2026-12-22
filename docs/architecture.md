@@ -102,8 +102,9 @@ flowchart TB
 | --- | --- |
 | `pr_pull/viewer.py` | Builds the JSON viewer payload (`build_data`), embeds `provider` metadata, safely escapes `</script>`, and assembles `review.html` from `pr_pull/viewer/`. |
 | `pr_pull/server.py` | Threaded `127.0.0.1` HTTP server (`--serve`) providing the live viewer page and JSON API (`/api/changes`, `/api/refresh`, `/api/post`, `/api/fileat`, `/api/cstdcheck`, `/api/token`, `/api/quit`). |
-| `pr_pull/viewer/page.html` | Minimal HTML shell with `__CSS__`, `__DATA__`, and `__JS__` assembly markers. |
-| `pr_pull/viewer/style.css` | Design tokens for light and `@media(prefers-color-scheme:dark)` themes (WCAG AA contrast tested) and layout styles. |
+| `pr_pull/viewer/page.html` | Minimal HTML shell with `__CSS__`, `__DATA__`, and `__JS__` assembly markers, plus `__NTCSS__`, `__NTJS__` and `__VERSION__` in the head for the UI kit. |
+| `pr_pull/viewer/nt/` | The shared Neutralino UI kit (header, colours, light/dark, Appearance and About), copied in by the kit's `sync.py`; never edited here. Inlined into the page by `viewer.py`. |
+| `pr_pull/viewer/style.css` | Page colours taken from the UI kit, pr_pull's own diff and syntax colours for light and the kit's dark mode (WCAG AA contrast tested), and layout styles. |
 | `pr_pull/viewer/01_core.js` | Data loader, DOM helpers, provider metadata helpers (`prov()`, `itLabel()`, `isOpenThread()`, `commitUrl()`, `historyUrl()`), and state. |
 | `pr_pull/viewer/02_drafts.js` | Browser `localStorage` draft store, commit SHA capture, draft cards, status dropdowns, and JSON export. |
 | `pr_pull/viewer/03_live.js` | Live server RPC client, periodic watch polling + visibility-change check, update banner, token entry, and post confirmation UI. |
@@ -118,6 +119,7 @@ flowchart TB
 | `pr_pull/viewer/10c_search.js` | Plain-text and regex search across latest code, original code, both, or comments and drafts. |
 | `pr_pull/viewer/10d_suggest.js` | Offline rule-based review suggestion engine (line rules + structural rules) with per-PR dismissal persistence. |
 | `pr_pull/viewer/11_render.js` | Top-level UI initialization, sidebar/toolbar rendering, keyboard shortcuts, and event wiring. |
+| `pr_pull/viewer/12_layout.js` | Narrow screens: the file list slides over from the ☰ button. |
 
 ## Provider abstraction and comparison
 

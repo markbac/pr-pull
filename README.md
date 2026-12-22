@@ -97,7 +97,7 @@ The viewer has an "Ignore reformatting" box (on by default, C-like files). A blo
 
 ## Look and feel
 
-The viewer follows your system's light or dark setting. Text meets WCAG AA contrast (checked in both modes), severity is shown by a labelled badge as well as colour, and added or removed lines carry a coloured edge as well as a tint. The Compare and Display controls dim when no file is open because they only apply to a file's diff.
+The viewer uses the Neutralino UI kit, the look shared by the author's other tools: the ◐ button chooses light or dark (or follows the system), colour scheme and spacing, remembered in that browser, and the mark in the top-right corner shows the version. On a narrow screen the file list opens from ☰. Text meets WCAG AA contrast (checked in both modes), severity is shown by a labelled badge as well as colour, and added or removed lines carry a coloured edge as well as a tint. The Compare and Display controls dim when no file is open because they only apply to a file's diff.
 
 ## Suggested comments
 

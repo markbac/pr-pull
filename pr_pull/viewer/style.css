@@ -1,19 +1,19 @@
-/* ---------- design tokens ---------- */
-:root{color-scheme:light dark;
---bg:#fff;--fg:#1f2328;--mut:#59636e;--bd:#d1d9e0;--hd:#f6f8fa;--sel:#ddf4ff;
---acc:#0969da;--acc-btn:#0969da;--acc-bg:#ddf4ff;
---ok:#1a7f37;--ok-bg:#dafbe1;--warn:#9a6700;--warn-bg:#fff8c5;--err:#cf222e;--err-bg:#ffebe9;
+/* ---------- design tokens ----------
+   The shared Neutralino UI kit (nt.css, inlined before this file) sets the colours, fonts, light or dark
+   (data-theme on <html>, chosen with the ◐ button) and the colour scheme. The page colours below are the
+   kit's; the diff and syntax colours are pr_pull's own, with dark values for the kit's dark mode. */
+:root{
+--bg:var(--nt-surface);--fg:var(--nt-text);--mut:var(--nt-muted);--bd:var(--nt-border);--hd:var(--nt-subtle);--sel:var(--nt-accent-soft);
+--acc:var(--nt-accent);--acc-btn:var(--nt-accent);--acc-bg:var(--nt-accent-soft);--on-acc:var(--nt-on-accent);
+--ok:var(--nt-ok);--ok-bg:var(--nt-ok-bg);--warn:var(--nt-warn);--warn-bg:var(--nt-warn-bg);--err:var(--nt-bad);--err-bg:var(--nt-bad-bg);
 --add:#e6ffec;--del:#ffebe9;--add-bar:#2da44e;--del-bar:#cf222e;--wd:rgba(255,200,0,.55);
---cm:var(--warn-bg);--dr:var(--acc-bg);--shadow:0 4px 14px rgba(31,35,40,.18);
+--cm:var(--warn-bg);--dr:var(--acc-bg);--shadow:var(--nt-shadow);
 --tc:#6a737d;--ts:#0a3069;--tp:#8250df;--tk:#cf222e;--tt:#0550ae;--tn:#953800;--tf:#6639ba}
-@media(prefers-color-scheme:dark){:root{
---bg:#0d1117;--fg:#e6edf3;--mut:#9198a1;--bd:#3d444d;--hd:#151b23;--sel:#12294a;
---acc:#4493f8;--acc-btn:#1f6feb;--acc-bg:#12294a;
---ok:#3fb950;--ok-bg:#12261e;--warn:#d29922;--warn-bg:#3a2f0b;--err:#f85149;--err-bg:#3d1518;
---add:#12261e;--del:#2d1517;--add-bar:#3fb950;--del-bar:#f85149;--wd:rgba(210,153,34,.5);--shadow:0 4px 14px rgba(0,0,0,.6);
+@media screen{:root[data-theme="dark"]{
+--add:#12261e;--del:#2d1517;--add-bar:#3fb950;--del-bar:#f85149;--wd:rgba(210,153,34,.5);
 --tc:#8b949e;--ts:#a5d6ff;--tp:#d2a8ff;--tk:#ff7b72;--tt:#79c0ff;--tn:#ffa657;--tf:#d2a8ff}}
 *{box-sizing:border-box}
-body{margin:0;font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--fg);display:flex;flex-direction:column;height:100vh}
+body{margin:0;font:var(--nt-fs)/1.45 var(--nt-font-sans);background:var(--bg);color:var(--fg);display:flex;flex-direction:column;height:100vh;height:100dvh}
 a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
 h2{font-size:20px;margin:4px 0 6px}h3{font-size:16px;margin:22px 0 8px}h4{font-size:13px;margin:14px 0 6px;color:var(--mut);text-transform:uppercase;letter-spacing:.04em}
 p{margin:6px 0}
@@ -23,7 +23,7 @@ p{margin:6px 0}
 button{font:inherit;font-size:13px;cursor:pointer;margin-right:6px;padding:3px 11px;border:1px solid var(--bd);border-radius:6px;background:var(--hd);color:var(--fg)}
 button:hover{border-color:var(--mut)}button:active{background:var(--sel)}
 button:disabled{opacity:.5;cursor:default}
-button.primary,button.pri{background:var(--acc-btn);border-color:var(--acc-btn);color:#fff;font-weight:600}
+button.primary,button.pri{background:var(--acc-btn);border-color:var(--acc-btn);color:var(--on-acc);font-weight:600}
 button.primary:hover,button.pri:hover{filter:brightness(1.1)}
 button.danger{color:var(--err)}button.danger:hover{background:var(--err-bg);border-color:var(--err)}
 button.on{background:var(--acc-bg);border-color:var(--acc);color:var(--fg);font-weight:600}
@@ -32,9 +32,11 @@ input[type=checkbox],input[type=radio]{accent-color:var(--acc);padding:0}
 textarea{width:100%;margin:4px 0;resize:vertical}
 kbd{border:1px solid var(--bd);border-bottom-width:2px;border-radius:4px;padding:0 5px;background:var(--hd);font-size:12px}
 /* ---------- header and bar ---------- */
-header{display:flex;align-items:center;gap:12px;padding:7px 14px;border-bottom:1px solid var(--bd);background:var(--hd)}
+/* The kit's header: app logo and name, the pull request, actions, ◐ and the Neutralino mark (About). */
+.nt-header{position:static;flex:none;gap:10px}.nt-header button,.nt-popover button{margin:0}.nt-brand{flex-shrink:0}
+#side-toggle{display:none}
 .hl{flex:1;min-width:0}header h1{font-size:15px;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#sub{font-size:11px}
-#hacts{display:flex;gap:6px;align-items:center}#hacts button{margin:0}
+#hacts{display:flex;gap:6px;align-items:center;min-width:0}#hacts button{margin:0}
 #bar{display:flex;gap:10px;align-items:center;padding:6px 14px;border-bottom:1px solid var(--bd);flex-wrap:wrap}
 #bar.idle .cmp,#bar.idle .chips{opacity:.4;pointer-events:none}
 .cmp{display:flex;gap:6px;align-items:center}.cmp button{margin:0}
@@ -59,8 +61,10 @@ main{flex:1;display:flex;min-height:0}
 #tools{padding:8px 10px;border-bottom:1px solid var(--bd);background:var(--hd)}#tools input[type=search]{width:100%;margin-bottom:6px}
 #pbar{height:6px;background:var(--bd);border-radius:3px;margin-top:5px;overflow:hidden}#pb{height:100%;width:0;background:var(--ok);transition:width .2s}
 .nv{padding:6px 10px 6px 7px;cursor:pointer;border-bottom:1px solid var(--bd);border-left:3px solid transparent}
-.nv:hover{background:var(--hd)}.nv.sel{background:var(--sel);border-left-color:var(--acc)}
-#top .nv{padding:7px 10px 7px 7px;font-weight:500}
+/* Pages and files are the menu: bold, with the open one filled in the accent colour, as in every Neutralino app. */
+.nv:hover{background:var(--sel)}.nv.sel{background:var(--acc);border-left-color:var(--acc);color:var(--on-acc)}
+.nv.sel :is(.dir,.mut,.rev,.stale){color:inherit}.nv.sel .badge{background:color-mix(in srgb,var(--on-acc) 22%,transparent)}
+#top .nv{padding:7px 10px 7px 7px;font-weight:600}
 .nv .fn{font-weight:600;word-break:break-all}.nv .dir{color:var(--mut);font-size:11px;word-break:break-all;margin-left:26px}
 .nv .bg{float:right}
 .badge{background:var(--warn-bg);color:var(--fg);border-radius:9px;padding:0 7px;font-size:12px;margin-left:4px;border:1px solid transparent}
@@ -96,7 +100,7 @@ a.fl{word-break:break-all}a.fl .dir{color:var(--mut)}a.fl b{font-weight:600}
 .st-pill.avail{background:var(--acc-bg);color:var(--acc);border-color:var(--acc)}
 .st-pill.mut-pill{color:var(--mut)}
 /* ---------- diff ---------- */
-table.d{border-collapse:collapse;width:100%;font:12px/1.5 ui-monospace,Consolas,"Cascadia Mono",monospace;tab-size:4;border:1px solid var(--bd)}
+table.d{border-collapse:collapse;width:100%;font:12px/1.5 var(--nt-font-mono);tab-size:4;border:1px solid var(--bd)}
 table.d td{padding:0 6px;vertical-align:top;white-space:pre-wrap;word-break:break-all}
 td.n{width:1%;min-width:46px;text-align:right;color:var(--mut);user-select:none;border-right:1px solid var(--bd);background:var(--hd)}
 td.n.click{cursor:pointer}td.n.click:hover{background:var(--sel);color:var(--fg)}td.n.click:hover::before{content:'+ ';font-weight:bold;color:var(--acc)}
@@ -105,8 +109,8 @@ td.add:not(.n){box-shadow:inset 3px 0 0 var(--add-bar)}td.del:not(.n){box-shadow
 tr.add>td:last-child{box-shadow:inset 3px 0 0 var(--add-bar)}tr.del>td:last-child{box-shadow:inset 3px 0 0 var(--del-bar)}
 .wd{background:var(--wd);border-radius:2px}
 .rowflash td{background:var(--cm)!important}
-tr.sep td{background:var(--hd);color:var(--mut);text-align:center;padding:2px;font-family:system-ui,sans-serif;font-size:12px;border-top:1px solid var(--bd);border-bottom:1px solid var(--bd)}
-td.cm{background:var(--hd);padding:8px 24px;white-space:normal;font:14px system-ui,sans-serif;word-break:normal}
+tr.sep td{background:var(--hd);color:var(--mut);text-align:center;padding:2px;font-family:var(--nt-font-sans);font-size:12px;border-top:1px solid var(--bd);border-bottom:1px solid var(--bd)}
+td.cm{background:var(--hd);padding:8px 24px;white-space:normal;font:var(--nt-fs) var(--nt-font-sans);word-break:normal}
 .tc{color:var(--tc);font-style:italic}.ts{color:var(--ts)}.tp{color:var(--tp)}.tk{color:var(--tk)}.tt{color:var(--tt)}.tn{color:var(--tn)}.tf{color:var(--tf)}
 /* ---------- comments, findings, drafts ---------- */
 .thread,.finding,.draft{border:1px solid var(--bd);border-left:4px solid var(--warn);border-radius:6px;margin:6px 0;padding:7px 12px;background:var(--bg)}
@@ -118,11 +122,23 @@ td.cm{background:var(--hd);padding:8px 24px;white-space:normal;font:14px system-
 .ed textarea{font-size:13px}
 .fail{color:var(--err);font-size:12px;margin:2px 0}
 .chk{list-style:none;padding:0;margin:6px 0}.chk li{margin:6px 0}.chk .hint{color:var(--mut);font-size:12px;margin-left:24px}
-.hit{cursor:pointer;padding:2px 6px;border-radius:4px}.hit:hover{background:var(--sel)}.hit code{font:12px ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-all}
+.hit{cursor:pointer;padding:2px 6px;border-radius:4px}.hit:hover{background:var(--sel)}.hit code{font:12px var(--nt-font-mono);white-space:pre-wrap;word-break:break-all}
 mark.sr{background:var(--wd);color:inherit;border-radius:2px}
 textarea.notes{width:100%}
 h4.fh{text-transform:none;letter-spacing:0;color:var(--fg);font-size:14px;margin:16px 0 4px;word-break:break-all}
 .ln{display:inline-block;min-width:92px}
 .sug{border:1px solid var(--bd);border-radius:8px;padding:8px 12px;margin:8px 0;background:var(--hd)}.sug.done{opacity:.6}.sug textarea{background:var(--bg)}.sug button{margin-top:2px}
-code.code{font:12px ui-monospace,Consolas,monospace;color:var(--mut);white-space:pre-wrap;word-break:break-all}
+code.code{font:12px var(--nt-font-mono);color:var(--mut);white-space:pre-wrap;word-break:break-all}
 #upd{display:none;gap:10px;align-items:center;padding:6px 14px;background:var(--acc-bg);border-bottom:1px solid var(--acc)}#upd button{margin:0}
+/* ---------- narrow screens: the file list slides over from ☰ ---------- */
+.side-scrim{display:none}
+@media(max-width:820px){
+#side-toggle{display:inline-grid}
+#side{position:fixed;inset:0 auto 0 0;z-index:40;width:min(310px,86vw);background:var(--bg);box-shadow:var(--shadow);visibility:hidden;transform:translateX(-100%);transition:transform .18s ease,visibility .18s}
+body.side-open #side{visibility:visible;transform:none;transition:transform .18s ease}
+body.side-open .side-scrim{display:block;position:fixed;inset:0;z-index:35;background:rgba(10,15,25,.5)}
+#view{padding:10px 12px 40px}}
+@media(max-width:640px){
+.nt-header{height:auto;flex-wrap:wrap;row-gap:6px;padding-block:6px}.nt-header .nt-brand-app,#sub{display:none}
+#hacts{order:9;flex:1 0 100%;overflow-x:auto;scrollbar-width:none}#hacts>*{flex-shrink:0}
+.cmp{flex-wrap:wrap}#bar{padding-inline:10px}}
