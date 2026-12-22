@@ -26,10 +26,19 @@ DATA = {"pr": {"id": 1, "title": "t", "status": "active", "author": "a", "create
 class Page(unittest.TestCase):
     def test_assembled_from_parts_with_no_markers_left(self):
         page = viewer.render_page(DATA)
-        for marker in ("__CSS__", "__DATA__", "__JS__", "__NTCSS__", "__NTJS__", "__VERSION__"):
+        for marker in ("__CSS__", "__DATA__", "__JS__", "__NTCSS__", "__NTJS__", "__VERSION__", "__DATE__"):
             self.assertNotIn(marker, page)
         self.assertIn("<style>", page)
         self.assertIn("function render()", page)
+
+    def test_about_shows_the_version_date_and_opens_help(self):
+        from pr_pull import __date__
+        page = viewer.render_page(DATA)
+        self.assertRegex(__date__, r"^\d{4}-\d{2}-\d{2}$")
+        self.assertIn(f'<meta name="nt-app-date" content="{__date__}">', page)
+        self.assertIn('<meta name="nt-app-help" content="#help-btn">', page)
+        self.assertIn('<template id="nt-about-more">', page)
+        self.assertIn("id:'help-btn'", page)
 
     def test_data_that_looks_like_a_marker_or_a_closing_tag_is_harmless(self):
         data = json.loads(json.dumps(DATA))

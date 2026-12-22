@@ -120,7 +120,7 @@ function init(){
   ...(D.analysis?[]:[el('span',{id:'no-analysis',class:'mut',title:P.build_hint},'No static analysis')]));
  $('#hacts').append(...[D.live?el('label',{class:'chip',title:'Every minute, check the server for new pushes, comments and '+P.changes_label+' and offer to pull them'},el('input',{type:'checkbox',id:'watch'}),' Watch server'):null,
   D.live?el('button',{onclick:refreshNow,title:'Pull any new pushes, comments, '+P.changes_label+' and builds from the server now'},'Pull updates'):null,
-  el('button',{onclick:()=>$('#help').classList.toggle('on'),title:'Viewer help and keyboard shortcuts (?)'},'?'),D.live?el('button',{class:'danger',onclick:quit},'Quit server'):null].filter(Boolean));
+  el('button',{id:'help-btn',onclick:()=>$('#help').classList.toggle('on'),title:'Viewer help and keyboard shortcuts (?)'},'?'),D.live?el('button',{class:'danger',onclick:quit},'Quit server'):null].filter(Boolean));
  if($('#help-close'))$('#help-close').onclick=()=>$('#help').classList.remove('on');
  if($('#help-about'))$('#help-about').onclick=e=>{e.preventDefault();$('#help').classList.remove('on');st.file=-6;render()};
  document.addEventListener('click',e=>document.querySelectorAll('details.menu[open]').forEach(d=>{if(!d.contains(e.target))d.removeAttribute('open')}));
