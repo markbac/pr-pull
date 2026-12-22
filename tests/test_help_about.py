@@ -295,7 +295,7 @@ class AboutAndSummaryTests(unittest.TestCase):
                                  provider="github", about=about)
         js_parts = []
         for p in sorted(viewer.VIEWER_DIR.glob("[0-9]*.js")):
-            if p.name == "11_render.js":
+            if p.name in ("11_render.js", "12_layout.js"):  # these start the page, so need a real browser
                 continue
             js_parts.append(p.read_text(encoding="utf-8"))
         harness = f"""

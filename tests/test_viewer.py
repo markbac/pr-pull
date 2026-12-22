@@ -26,7 +26,7 @@ DATA = {"pr": {"id": 1, "title": "t", "status": "active", "author": "a", "create
 class Page(unittest.TestCase):
     def test_assembled_from_parts_with_no_markers_left(self):
         page = viewer.render_page(DATA)
-        for marker in ("__CSS__", "__DATA__", "__JS__"):
+        for marker in ("__CSS__", "__DATA__", "__JS__", "__NTCSS__", "__NTJS__", "__VERSION__"):
             self.assertNotIn(marker, page)
         self.assertIn("<style>", page)
         self.assertIn("function render()", page)
@@ -35,7 +35,7 @@ class Page(unittest.TestCase):
         data = json.loads(json.dumps(DATA))
         data["pr"]["description"] = "__JS__ </script><script>alert(1)</script> __CSS__"
         page = viewer.render_page(data)
-        self.assertEqual(page.count("</script>"), 2)  # the data block and the script block only
+        self.assertEqual(page.count("</script>"), 3)  # the UI kit in the head, the data block and the script block only
         blob = re.search(r'<script id="data" type="application/json">(.*?)</script>', page, re.S).group(1)
         self.assertEqual(json.loads(blob)["pr"]["description"], data["pr"]["description"])
 
@@ -47,7 +47,7 @@ class Page(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_javascript_parses(self):
         page = viewer.render_page(DATA)
-        js = re.search(r"<script>\n(.*?)</script></body>", page, re.S).group(1)
+        js = page.rsplit("<script>\n", 1)[1].split("</script></body>", 1)[0]  # the last script block: the viewer
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "viewer.js"
             path.write_text(js, encoding="utf-8")
@@ -246,24 +246,30 @@ def _contrast_ratio(c1, c2):
 
 
 class StyleContrast(unittest.TestCase):
-    def test_text_tokens_meet_wcag_aa_in_light_and_dark_themes(self):
+    def test_page_colours_come_from_the_ui_kit(self):
+        # Text, background and accent colours are the Neutralino UI kit's, whose build refuses any
+        # pair too faint to read (WCAG AA) in light and dark, so they are not checked again here.
         css = (viewer.VIEWER_DIR / "style.css").read_text("utf-8")
-        light_block, dark_block = css.split("@media(prefers-color-scheme:dark)", 1)
-        dark_block = dark_block.split("}}", 1)[0]
-        parse = lambda block: dict(re.findall(r"--([a-z-]+):(#[0-9a-fA-F]{3,6})", block))
-        for mode, tokens in (("light", parse(light_block)), ("dark", parse(dark_block))):
-            for bg_key in ("bg", "hd"):
-                for fg_key in ("fg", "mut", "acc"):
-                    ratio = _contrast_ratio(tokens[fg_key], tokens[bg_key])
-                    self.assertGreaterEqual(
-                        ratio, 4.5,
-                        f"{mode}: --{fg_key} ({tokens[fg_key]}) on --{bg_key} ({tokens[bg_key]}) contrast {ratio:.2f} < 4.5",
-                    )
-            btn_ratio = _contrast_ratio("#ffffff", tokens["acc-btn"])
-            self.assertGreaterEqual(
-                btn_ratio, 4.5,
-                f"{mode}: #fff on --acc-btn ({tokens['acc-btn']}) contrast {btn_ratio:.2f} < 4.5",
-            )
+        tokens = dict(re.findall(r"--([a-z-]+):([^;}]+)", css.split("@media screen", 1)[0]))
+        for key in ("bg", "fg", "mut", "bd", "hd", "acc", "acc-btn", "acc-bg", "on-acc"):
+            self.assertTrue(tokens[key].startswith("var(--nt-"), f"--{key} is {tokens[key]}")
+        self.assertNotIn("color:#fff", css.replace(" ", ""))  # text on the accent uses --on-acc
+        self.assertNotIn("prefers-color-scheme", css)  # dark follows the kit's ◐ setting
+
+    def test_dark_diff_and_syntax_colours_meet_wcag_aa(self):
+        css = (viewer.VIEWER_DIR / "style.css").read_text("utf-8")
+        dark = dict(re.findall(r"--([a-z-]+):(#[0-9a-fA-F]{3,6})", css.split('[data-theme="dark"]', 1)[1].split("}}", 1)[0]))
+        light = dict(re.findall(r"--([a-z-]+):(#[0-9a-fA-F]{3,6})", css.split("@media screen", 1)[0]))
+        # Code sits on the kit's surface colour, in whichever of its colour schemes is picked.
+        kit = (viewer.VIEWER_DIR / "nt" / "nt.css").read_text("utf-8")
+        kit_light, kit_dark = kit.split("@media print", 1)[0].split('[data-theme="dark"]', 1)  # print is always light
+        surfaces = lambda block: set(re.findall(r"--nt-surface:\s*(#[0-9a-fA-F]{6})", block))
+        for mode, tokens, pages in (("light", light, surfaces(kit_light)), ("dark", dark, surfaces(kit_dark))):
+            self.assertTrue(pages)
+            for page in pages:
+                for key in ("tc", "ts", "tp", "tk", "tt", "tn", "tf"):
+                    ratio = _contrast_ratio(tokens[key], page)
+                    self.assertGreaterEqual(ratio, 4.5, f"{mode}: --{key} ({tokens[key]}) on {page} contrast {ratio:.2f} < 4.5")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" fill="none" role="img" aria-label="Neutralino N Icon">
+  <style>svg { color: #161c28 } @media (prefers-color-scheme: dark) { svg { color: #e8edf6 } }</style>
+  <defs>
+    <linearGradient id="nt-orbit-grad" x1="3" y1="23" x2="29" y2="9" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6096f8"/>
+      <stop offset="45%" stop-color="#7de0be"/>
+      <stop offset="100%" stop-color="#b7a6ff"/>
+    </linearGradient>
+  </defs>
+  <!-- 180-degree Majorana-symmetric N strokes -->
+  <path d="M8.5 25V7L13.6 12.6" stroke="currentColor" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M23.5 7V25L18.4 19.4" stroke="currentColor" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Hollow neutral zero-charge core -->
+  <circle cx="16" cy="16" r="3.4" stroke="currentColor" stroke-width="2.6"/>
+  <!-- 4-field quantum superposition orbital halo -->
+  <ellipse cx="16" cy="16" rx="13.4" ry="5.0" transform="rotate(-24 16 16)" stroke="url(#nt-orbit-grad)" stroke-width="1.8"/>
+</svg>

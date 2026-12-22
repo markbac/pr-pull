@@ -76,7 +76,7 @@ Writes `pr-42/review.html` and `pr-42/summary.md`. You can open `review.html` co
 
 The **Overview** page summarises the entire review before you dive into code:
 
-- **Header:** PR/MR title, branch direction, status, active analysis filter dropdown, **Drafts** counter, and (in `--serve` mode) **Watch server**, **Pull updates**, **About**, `?` in-app help, and **Quit server**.
+- **Header:** the pr_pull logo, PR/MR title, branch direction, status, active analysis filter dropdown, **Drafts** counter, (in `--serve` mode) **Watch server** and **Pull updates**, `?` in-app help, **Quit server** (in `--serve` mode), the ◐ **Appearance** button and the Neutralino mark, which shows the version. On a narrow screen, ☰ opens the file list.
 - **At a glance:** Changed file count, whitespace-ignored line churn, PR/MR size rating, commit/version/iteration count, open vs. total comment threads, new static analysis findings, suggested comments, and review progress.
 - **What changed & Review activity:** Breakdown by file extension, test-file check, thread counts, age while open, and comment counts by person.
 - **Where to look first:** Automatic priority ranking combining new findings, high-severity issues, open threads, reworked lines, change size, function complexity, and target-branch commit churn.
@@ -104,7 +104,7 @@ Click any file in the left sidebar (or press `j` / `k` to step through files) to
 
 #### Automatic light and dark themes
 
-The viewer automatically follows your operating system's light or dark preference. Both palettes meet WCAG AA contrast requirements, use coloured edge bars alongside diff tints, and label severities with text badges (`HIGH`, `MEDIUM`, `LOW`).
+The viewer follows your operating system's light or dark preference until you choose otherwise with the ◐ **Appearance** button, which also sets the colour scheme and spacing (remembered in that browser). Both palettes meet WCAG AA contrast requirements, use coloured edge bars alongside diff tints, and label severities with text badges (`HIGH`, `MEDIUM`, `LOW`).
 
 ![Dark mode side-by-side diff showing high-contrast syntax highlighting, inline finding, and comment thread](images/diff-dark.png)
 
@@ -144,7 +144,7 @@ Press `/` (or click **Search** in the sidebar) to search across the PR/MR's file
 
 ### About view and in-app help
 
-- **About** (header button next to `?`): Shows the `pr_pull` version and date, Python runtime version, provider and repository, UTC snapshot pull time, active config sources (pipeline analysis, local checks, `cstdcheck`), every built-in and optional external analyser with its status (`ran`, `installed`, or `not installed`), detected version, and licence (noting that GPL tools run as separate programs only), plus links to this guide and the architecture doc.
+- **About** (at the bottom of the page list on the left): Shows the `pr_pull` version and date, Python runtime version, provider and repository, UTC snapshot pull time, active config sources (pipeline analysis, local checks, `cstdcheck`), every built-in and optional external analyser with its status (`ran`, `installed`, or `not installed`), detected version, and licence (noting that GPL tools run as separate programs only), plus links to this guide and the architecture doc.
 - **In-app help (`?`):** Click `?` (or press `?`) to open a quick-reference panel covering keyboard shortcuts, every viewer page, diff and analysis filters, severity badges (`High`, `Medium`, `Low`) and finding statuses (`new`, `changed`, `unchanged`), drafting/posting flow, and Watch server. Press `Esc` or click `×` to close it.
 
 ### Drafting and posting comments

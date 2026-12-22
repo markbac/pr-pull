@@ -85,7 +85,7 @@ def _read(name):
 
 
 def render_page(data):
-    """One self-contained HTML page: template, stylesheet, data and the numbered scripts."""
+    """One self-contained HTML page: template, UI kit, stylesheet, data and the numbered scripts."""
     payload = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
     js = "".join(_read(p.name) for p in sorted(VIEWER_DIR.glob("[0-9]*.js")))
     # Split on the markers instead of replacing them one by one, so that the data or the
@@ -93,6 +93,11 @@ def render_page(data):
     head, rest = _read("page.html").split("__CSS__", 1)
     mid, rest = rest.split("__DATA__", 1)
     mid2, tail = rest.split("__JS__", 1)
+    # The head holds only the template, so its markers can be filled in directly: the shared
+    # Neutralino UI kit (copied into viewer/nt/ by the kit's sync tool) and the version for About.
+    head = (head.replace("__VERSION__", __version__)
+            .replace("__NTCSS__", _read("nt/nt.css"))
+            .replace("__NTJS__", _read("nt/nt.js")))
     return head + _read("style.css") + mid + payload + mid2 + js + tail
 
 
