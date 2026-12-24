@@ -8,6 +8,8 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
+from . import codelens_fixture
+
 TOKEN = "gh-test-token"
 OWNER = "acme"
 REPO = "widget"
@@ -160,7 +162,7 @@ def artifact_zip():
 class MockGitHub:
     """Fake GitHub REST + GraphQL server plus a separate host for redirected artifact downloads."""
 
-    def __init__(self, token=TOKEN, owner=OWNER, repo=REPO):
+    def __init__(self, token=TOKEN, owner=OWNER, repo=REPO, codelens=False):
         self.token = token
         self.owner = owner
         self.repo = repo
@@ -182,6 +184,20 @@ class MockGitHub:
         self.commits_requests = 0
         self.log = []
         self.gql_log = []
+        if codelens:
+            changed = {"filename": "w.cpp", "status": "modified", "patch": codelens_fixture.CPP_PATCH}
+            self.pr_files = [*self.pr_files, changed]
+            self.compare = {k: {**v, "files": [*v["files"], changed]} if k.endswith(SHA["c2"]) else v
+                            for k, v in self.compare.items()}
+            self.files.update({(SHA["base"], "w.cpp"): codelens_fixture.CPP_BASE,
+                               (SHA["c1"], "w.cpp"): codelens_fixture.CPP_BASE,
+                               (SHA["c2"], "w.cpp"): codelens_fixture.CPP_HEAD})
+            # What `codelens analyze --github-annotations` leaves behind for two of the same findings.
+            self.annotations[8001] += [
+                {"path": "a.c", "start_line": 3, "annotation_level": "warning",
+                 "title": "CodeLens Breach [cert-c:ENV33-C]", "message": "Do not call system"},
+                {"path": "w.cpp", "start_line": 1, "annotation_level": "warning",
+                 "title": "CodeLens Breach [cyclomatic_complexity]", "message": "cyclomatic_complexity is 29 (threshold 15)"}]
         self.artifact_requests = []
         mock = self
 
@@ -191,7 +207,7 @@ class MockGitHub:
 
             def do_GET(self):
                 mock.artifact_requests.append({k.lower(): v for k, v in self.headers.items()})
-                body = artifact_zip()
+                body = codelens_fixture.artifact_zip() if self.path.endswith("/303.zip") else artifact_zip()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/zip")
                 self.send_header("Content-Length", str(len(body)))
@@ -299,6 +315,9 @@ class MockGitHub:
                             {"id": 302, "name": "firmware-bin", "expired": False,
                              "archive_download_url": f"http://{host}/repos/{mock.owner}/{mock.repo}/actions/artifacts/302/zip"},
                         ]
+                        if codelens:
+                            arts.append({"id": 303, "name": "codelens-sarif", "expired": False,
+                                         "archive_download_url": f"http://{host}/repos/{mock.owner}/{mock.repo}/actions/artifacts/303/zip"})
                     return self.reply(body={"artifacts": arts})
                 m = re.match(r"actions/artifacts/(\d+)/zip$", ep)
                 if m:

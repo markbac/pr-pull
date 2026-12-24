@@ -1,4 +1,5 @@
 import json
+import tempfile
 import unittest
 
 from pr_pull import analysis as A
@@ -18,6 +19,7 @@ CODELENS = {"runs": [{
          "properties": {"category": "security", "standard": "cert-c-2016", "standardName": "SEI CERT C",
                         "cwe": ["CWE-120"], "tags": ["external/cwe/cwe-120", "external/cwe/cwe-119", "security"]}},
     ]}},
+    "properties": {"codelens": {"functions": [{"name": "grow", "file": "src/a.c", "line": 2, "loc": 33}]}},
     "results": [
         {"ruleId": "CODELENS-CYCLOMATIC_COMPLEXITY", "ruleIndex": 0, "level": "warning",
          "message": {"text": "Metric breach: 'cyclomatic_complexity' value is 29 (threshold is 15)"},
@@ -114,6 +116,9 @@ class Parsers(unittest.TestCase):
         self.assertEqual(cert["category"], "security")
         metric = f["CODELENS-CYCLOMATIC_COMPLEXITY"]
         self.assertEqual((metric["standard"], metric["func"]), ("CodeLens metric thresholds", "grow"))
+        self.assertEqual((metric["metric"], metric["value"], metric["limit"]), ("cyclomatic_complexity", 29, 15))
+        self.assertEqual(metric["end"], 34)  # line 2, 33 lines long
+        self.assertNotIn("metric", cert)
         self.assertNotIn("cwe", metric)
         self.assertNotIn("help", metric)
 
@@ -164,6 +169,26 @@ class Parsers(unittest.TestCase):
         self.assertEqual(state(baselineState="absent"), ("resolved", True))
         self.assertEqual(state(), (None, None))
         self.assertEqual(state(baselineState="other"), (None, None))
+
+    def test_codelens_runs_are_described_from_the_saved_reports(self):
+        def run(**kw):
+            return json.dumps({"runs": [{"tool": {"driver": {"name": "CodeLens", "version": "1.2.3"}}, **kw}]})
+        compared = {"codelens": {"comparison": {"languages": ["c", "python"], "reference": "origin/main"}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, text in (("a/x.sarif", run(properties=compared)), ("b/same.json", run(properties=compared)),
+                               ("c/plain.sarif", run()), ("d/other.sarif", '{"runs": [{"tool": {"driver": {"name": "T"}}}]}'),
+                               ("e/broken.sarif", '{"runs" CodeLens'), ("f/list.json", '["runs", "CodeLens"]'),
+                               ("g/odd.sarif", run(properties={"codelens": {"comparison": {"languages": 3, "reference": []}}}))):
+                path = Path(tmp) / name
+                path.parent.mkdir()
+                path.write_text(text)
+            self.assertEqual(A.codelens_runs(Path(tmp)),
+                             ["CodeLens 1.2.3 (c, python), compared with origin/main", "CodeLens 1.2.3"])
+        self.assertEqual(A.codelens_runs(Path(tmp)), [])  # nothing was downloaded
+
+    def test_built_in_pattern_finds_the_documented_codelens_artifacts(self):
+        for name in ("codelens-sarif", "codelens"):  # the artifact, and the job name on GitLab
+            self.assertTrue(A.matching_artifact_rules(A.default_config("gitlab"), name), name)
 
     def test_cppcheck_xml(self):
         xml = '<results><errors><error id="x" severity="style" msg="m"><location file="a.c" line="3"/></error></errors></results>'

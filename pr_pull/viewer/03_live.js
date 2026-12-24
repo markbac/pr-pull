@@ -22,7 +22,7 @@ function fillSelects(){
 }
 function setData(nd){
  const wasLatest=st.to===latestId();
- D=nd;prepAnalysis();
+ D=nd;prepAnalysis();sugCache=riskCache=null;addedCache.clear();
  if(typeof syncAnalysisMenu==='function')syncAnalysisMenu();
  if(wasLatest||!D.iterations.some(i=>i.id===st.to))st.to=latestId();
  if(st.from!==0&&!D.iterations.some(i=>i.id===st.from))st.from=0;

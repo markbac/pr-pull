@@ -7,7 +7,7 @@ const latestId=()=>D.iterations.length?D.iterations[D.iterations.length-1].id:0;
 const prov=()=>D.provider;
 const cap=s=>s?s[0].toUpperCase()+s.slice(1):'';
 const isOpenThread=t=>t.status===prov().open_status;
-const st={file:-1,from:0,to:latestId(),split:true,full:false,ws:true,rf:true,wd:true,tab:'diff',q:'',hideRev:false,an:'changed',show:'all',anf:{cat:'all',sev:'warning',text:'',inPr:true,changed:true,iter:null}}; // file: -1 overview, -2 drafts, -3 analysis
+const st={file:-1,from:0,to:latestId(),split:true,full:false,ws:true,rf:true,wd:true,tab:'diff',q:'',hideRev:false,an:'changed',show:'all',anf:{cat:'all',sev:'warning',text:'',inPr:true,changed:true,iter:null,std:'all',cwe:'all',group:'file'}}; // file: -1 overview, -2 drafts, -3 analysis
 const itLabel=i=>i===0?'Original (base)':cap(prov().iter)+' '+i;
 const commitUrl=(g,id)=>prov().history_url_style==='gitlab'?g.web+'/-/commit/'+id:g.web+'/commit/'+id;
 const historyUrl=(g,path)=>{

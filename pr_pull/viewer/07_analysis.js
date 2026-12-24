@@ -72,7 +72,7 @@ function analysisView(m){
   }
  }
  if(!a){m.append(el('p',{},'No analysis data. Run with --analysis'+(cs&&cs.available&&!cs.disabled?', or click Run C standards check above.':'.')));return}
- m.append(...a.builds.map(b=>el('div',{class:'mut'},'Build ',el('a',{href:b.url,target:'_blank',rel:'noopener'},b.number||String(b.id)),' ('+b.pipeline+') '+b.result+' · '+(b.iter!=null?itLabel(b.iter):prov().iter+' unknown'))));
+ m.append(...a.builds.map(b=>el('div',{class:'mut'},'Build ',el('a',{href:b.url,target:'_blank',rel:'noopener'},b.number||String(b.id)),' ('+b.pipeline+') '+b.result+' · '+(b.iter!=null?itLabel(b.iter):prov().iter+' unknown'),...(b.codelens||[]).map(r=>el('div',{},r)))));
  const iters=[...new Set([...a.builds.filter(b=>b.iter!=null).map(b=>b.iter),...a.findings.filter(f=>f.local).map(f=>f.iter)])].sort((x,y)=>x-y);
  if(st.anf.iter==null||!iters.includes(st.anf.iter))st.anf.iter=iters.length?iters[iters.length-1]:null;
  const list=el('div'),sum=el('p',{class:'mut'});
@@ -80,16 +80,24 @@ function analysisView(m){
  const sel=(opts,val,fn)=>{const s=el('select',{},opts.map(([v,l])=>el('option',{value:String(v)},l)));s.value=String(val);s.onchange=()=>{fn(s.value);refill()};return s};
  const chk=(label,val,fn)=>{const c=el('input',{type:'checkbox'});c.checked=val;c.onchange=()=>{fn(c.checked);refill()};return el('label',{},c,' '+label)};
  text.oninput=()=>{st.anf.text=text.value;refill()};
+ // Filters for what only some reports have: shown when there is something to choose.
+ const all=[...a.findings,...(a.resolved||[])],stds=[...new Set(all.map(f=>f.standard).filter(Boolean))].sort();
+ const cwes=[...new Set(all.flatMap(f=>f.cwe||[]))].sort((x,y)=>x.slice(4)-y.slice(4));
+ if(!stds.includes(st.anf.std))st.anf.std='all';
+ if(!cwes.includes(st.anf.cwe))st.anf.cwe='all';
+ const pick=(key,every,names)=>names.length?sel([['all',every],...names.map(n=>[n,n])],st.anf[key],v=>{st.anf[key]=v}):null;
  m.append(el('div',{class:'filters'},el('label',{},cap(prov().iter)+' ',sel(iters.map(i=>[i,itLabel(i)]),st.anf.iter,v=>{st.anf.iter=+v})),
-  text,
+  text,pick('std','All standards',stds),pick('cwe','All CWEs',cwes),
+  stds.length||cwes.length?el('label',{},'Group by ',sel([['file','File'],['standard','Standard'],['cwe','CWE']],st.anf.group,v=>{st.anf.group=v})):null,
   chk(a.findings.some(f=>f.baseline)?'Only findings introduced by this '+prov().request:'Only lines changed by this '+prov().request,st.anf.changed,v=>{st.anf.changed=v}),
   chk('Only files in this '+prov().request,st.anf.inPr,v=>{st.anf.inPr=v})),sum,list);
  function refill(){
   list.replaceChildren();
   const q=st.anf.text.toLowerCase();
-  const hasText=f=>!q||((f.path||f.raw)+' '+f.rule+' '+f.msg).toLowerCase().includes(q);
+  const matches=f=>(!q||((f.path||f.raw)+' '+f.rule+' '+f.msg).toLowerCase().includes(q))&&
+   (st.anf.std==='all'||f.standard===st.anf.std)&&(st.anf.cwe==='all'||(f.cwe||[]).includes(st.anf.cwe));
   const onChanged=f=>{const fo=D.files.find(x=>x.path===f.path);return fo&&f.line&&changedLines(fo,f.iter).has(f.line)};
-  const fs=a.findings.filter(f=>inIter(f,st.anf.iter)&&sevOk(f)&&(!st.anf.inPr||f.path)&&hasText(f)&&
+  const fs=a.findings.filter(f=>inIter(f,st.anf.iter)&&sevOk(f)&&(!st.anf.inPr||f.path)&&matches(f)&&
    (!st.anf.changed||introduced(f,onChanged)));
   const c=s=>fs.filter(f=>f.sev===s).length;const CAP=300;
   sum.textContent=fs.length+' shown ('+c('error')+' errors, '+c('warning')+' warnings, '+c('note')+' notes) of '+a.findings.filter(f=>inIter(f,st.anf.iter)).length+' for this '+prov().iter;
@@ -97,13 +105,16 @@ function analysisView(m){
   fs.sort((x,y)=>((x.path||x.raw)<(y.path||y.raw)?-1:(x.path||x.raw)>(y.path||y.raw)?1:(x.line||0)-(y.line||0)));
   if(fs.length>CAP)list.append(el('p',{class:'mut'},'Showing the first '+CAP+'. Narrow the filters to see the rest.'));
   fs.length=Math.min(fs.length,CAP);
-  for(const f of fs){const k=f.path||f.raw||'(no file)';if(!groups.has(k))groups.set(k,[]);groups.get(k).push(f)}
-  for(const[k,g]of groups)list.append(el('h4',{class:'fh'},k+(g[0].path?'':' (not in this '+prov().request+')')),...g.map(f=>el('div',{},el('span',{class:'mut'},f.line?'line '+f.line:''),findingBlock(f,true))));
+  const by=st.anf.group,inFile=f=>f.path||f.raw||'(no file)';
+  const keys=f=>by==='standard'?[f.standard||'(no standard)']:by==='cwe'?(f.cwe||['(no CWE)']):[inFile(f)];
+  for(const f of fs)for(const k of keys(f)){if(!groups.has(k))groups.set(k,[]);groups.get(k).push(f)}
+  if(by!=='file'){const g=[...groups].sort(([x],[y])=>(x[0]==='(')-(y[0]==='(')||x.localeCompare(y,undefined,{numeric:true}));groups.clear();g.forEach(([k,v])=>groups.set(k,v))}
+  for(const[k,g]of groups)list.append(el('h4',{class:'fh'},k+(by!=='file'||g[0].path?'':' (not in this '+prov().request+')')),...g.map(f=>el('div',{},el('span',{class:'mut'},(by==='file'?'':inFile(f)+(f.line?', ':''))+(f.line?'line '+f.line:'')),findingBlock(f,true))));
   if(!fs.length)list.append(el('p',{class:'mut'},'Nothing matches these filters.'));
-  const gone=resolvedIn(st.anf.iter).filter(hasText),goneBy=new Map();
+  const gone=resolvedIn(st.anf.iter).filter(matches),goneBy=new Map();
   for(const f of gone.slice(0,CAP)){const k=f.path||f.raw||'(no file)';if(!goneBy.has(k))goneBy.set(k,[]);goneBy.get(k).push(f)}
   if(gone.length)list.append(el('h3',{},'Resolved by this '+prov().request+' ('+gone.length+')'),
-   el('p',{class:'mut'},'In the baseline but not in this '+prov().iter+'. Only the text filter applies here.'+(gone.length>CAP?' Showing the first '+CAP+'.':'')));
+   el('p',{class:'mut'},'In the baseline but not in this '+prov().iter+'. The status, severity, category and checkbox filters do not apply here.'+(gone.length>CAP?' Showing the first '+CAP+'.':'')));
   for(const[k,g]of goneBy)list.append(el('h4',{class:'fh'},k),...g.map(f=>el('div',{class:'finding '+f.sev},sevBadge(f.sev),' ',f.rule?el('code',{},f.rule):null,' ',f.msg,...findingMeta(f))));
  }
  refill();

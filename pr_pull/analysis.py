@@ -3,9 +3,11 @@ import io
 import json
 import re
 import sys
+import tempfile
 import urllib.parse
 import xml.etree.ElementTree as ET
 import zipfile
+from pathlib import Path
 
 from .analysis_config import (
     AnalysisConfigError,
@@ -112,6 +114,10 @@ def _cwe_ids(props):
     return list(dict.fromkeys(f"CWE-{int(n)}" for n in numbers))
 
 
+def _number(value):
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
 def _sarif_extras(rule, res):
     """What a rule and a result say beyond the common fields. Only what is there, so that
     findings of tools without it look as they always did."""
@@ -130,11 +136,50 @@ def _sarif_extras(rule, res):
         "cwe": _cwe_ids(props),
         "category": _text(own.get("category")) or _text(props.get("category")),
         "func": _text(own.get("function")),
+        "metric": _text(own.get("metric")),
+        "value": _number(own.get("value")),
+        "limit": _number(own.get("threshold")),
         "places": places,
         "status": status,
         "baseline": bool(status),  # the status comes from a comparison, not from the changed lines
     }
-    return {k: v for k, v in extras.items() if v}
+    return {k: v for k, v in extras.items() if v or v == 0 and k in ("value", "limit")}
+
+
+def _codelens(run):
+    """What a CodeLens run says about itself, in the run's `properties`."""
+    return _dict(_dict(_dict(run).get("properties")).get("codelens"))
+
+
+def _function_ends(run):
+    """{(file, first line): last line} of the functions a CodeLens run lists."""
+    functions = _codelens(run).get("functions")
+    return {(f.get("file"), f["line"]): f["line"] + f["loc"] - 1
+            for f in map(_dict, functions if isinstance(functions, list) else [])
+            if isinstance(f.get("line"), int) and isinstance(f.get("loc"), int)}
+
+
+def codelens_runs(folder):
+    """One line for each CodeLens run in the reports saved under `folder`: version, languages, reference."""
+    out = []
+    for path in sorted(p for p in folder.rglob("*") if p.is_file()):
+        data = path.read_bytes()
+        if b'"CodeLens"' not in data or b'"runs"' not in data:
+            continue
+        try:
+            doc = _dict(json.loads(data.decode("utf-8", "replace")))
+        except ValueError:
+            continue
+        for run in map(_dict, doc.get("runs") or []):
+            driver = _dict(_dict(run.get("tool")).get("driver"))
+            if driver.get("name") != "CodeLens":
+                continue
+            comparison = _dict(_codelens(run).get("comparison"))
+            languages, reference = comparison.get("languages"), _text(comparison.get("reference"))
+            languages = ", ".join(map(str, languages)) if isinstance(languages, list) else ""
+            out.append(f"CodeLens {_text(driver.get('version'))}".rstrip() + (f" ({languages})" if languages else "")
+                       + (f", compared with {reference}" if reference else ""))
+    return list(dict.fromkeys(out))
 
 
 def parse_sarif(doc, src):
@@ -142,13 +187,17 @@ def parse_sarif(doc, src):
     for run in doc.get("runs") or []:
         driver = ((run.get("tool") or {}).get("driver")) or {}
         rules = [_dict(r) for r in driver.get("rules") or []]
+        ends = _function_ends(run)
         for res in run.get("results") or []:
             raw, line, col = _location((res.get("locations") or [{}])[0])
             rule = _sarif_rule(rules, res)
             msg = (res.get("message") or {}).get("text") or ""
+            extras = _sarif_extras(rule, res)
+            if extras.get("func") and (raw, line) in ends:
+                extras["end"] = ends[raw, line]
             out.append(finding(raw=raw, line=line, col=col,
                                sev=_sev(res.get("level") or "warning"), rule=res.get("ruleId") or rule.get("id") or "",
-                               msg=msg, src=src, tool=driver.get("name", ""), **_sarif_extras(rule, res)))
+                               msg=msg, src=src, tool=driver.get("name", ""), **extras))
     return out
 
 
@@ -295,6 +344,10 @@ def _safe_segment(value, fallback):
     return cleaned or fallback
 
 
+def _build_folder(build_id):
+    return f"build-{_safe_segment(build_id, '0')}"
+
+
 def extract_zip_findings(blob, build_id, artifact_name, outdir, rules=None):
     """Unpack a zip artifact, save its members under outdir, and parse any recognised reports."""
     out, skipped = [], []
@@ -303,7 +356,7 @@ def extract_zip_findings(blob, build_id, artifact_name, outdir, rules=None):
     except zipfile.BadZipFile as e:
         print(f"  artifact {artifact_name}: skipped ({e})", file=sys.stderr)
         return out, skipped
-    build_seg = f"build-{_safe_segment(build_id, '0')}"
+    build_seg = _build_folder(build_id)
     art_seg = _safe_segment(artifact_name, "artifact")
     outdir_resolved = outdir.resolve()
     for n, info in enumerate(zf.infolist()):
@@ -419,6 +472,23 @@ def resolve_config(opts, provider, pr=None, iterations=None):
     return apply_cli_overrides(cfg, step=opts.get("step"), artifact=opts.get("artifact"))
 
 
+def codelens_annotation(title):
+    """The rule id behind a check annotation written by `codelens --github-annotations`, or None."""
+    m = re.match(r"CodeLens Breach \[(.+)\]$", title)
+    if not m:
+        return None
+    return m[1] if ":" in m[1] else f"CODELENS-{m[1].upper()}"  # metrics have no standard in front
+
+
+def _without_repeated_annotations(findings):
+    """Drop CodeLens check annotations that a CodeLens report also has. They can come from another
+    workflow run of the same commit, so this looks across builds."""
+    def key(f):
+        return f["iter"], f["path"] or f["raw"], f["line"], f["rule"]
+    reported = {key(f) for f in findings if f["tool"] == "CodeLens" and not f.get("annotation")}
+    return [f for f in findings if not (f.get("annotation") and key(f) in reported)]
+
+
 def collect(provider, pr, pr_id, iterations, entries, opts, out):
     """Findings for every recent pipeline run of this PR, or None if they cannot be read."""
     from .providers import as_provider
@@ -453,7 +523,9 @@ def collect(provider, pr, pr_id, iterations, entries, opts, out):
                 result["builds"].append({
                     "id": b["id"], "number": b["number"], "iter": b["iter"],
                     "result": b["result"], "pipeline": b["pipeline"], "url": b["url"],
+                    "codelens": codelens_runs(out / "analysis" / _build_folder(b["id"])),
                 })
+            result["findings"] = _without_repeated_annotations(result["findings"])
         (out / "analysis").mkdir(parents=True, exist_ok=True)
         (out / "analysis" / "findings.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
         print(f"Static analysis: {len(result['findings'])} findings from {len(builds)} build(s)")
@@ -521,6 +593,14 @@ def info(provider, pr, pr_id, iterations, opts=None):
             print(f"    {a['name']} [{a['kind']}]{note}")
         if not details["artifacts"]:
             print("    none")
+        if not skipped:
+            with provider.soft_auth(), tempfile.TemporaryDirectory() as tmp:
+                provider.build_findings(b, {**(opts or {}), "config": cfg}, Path(tmp))
+                runs = codelens_runs(Path(tmp))
+            if runs:
+                print("  CodeLens:")
+                for run in runs:
+                    print(f"    {run}")
 
     spec = (opts or {}).get("config_spec") or {}
     base = _base_ref(pr, iterations)

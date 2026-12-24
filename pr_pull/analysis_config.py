@@ -6,7 +6,7 @@ from pathlib import Path
 CONFIG_FILENAME = ".pr_pull.json"
 
 # Artifacts whose names match this are downloaded when no config or CLI override says otherwise.
-DEFAULT_ARTIFACT_RE = r"(?i)analy|lint|sarif|static|cppcheck|tidy|misra|polyspace|codeql|scan|report"
+DEFAULT_ARTIFACT_RE = r"(?i)analy|lint|sarif|static|cppcheck|tidy|misra|polyspace|codeql|codelens|scan|report"
 
 PROVIDERS = ("ado", "gitlab", "github")
 OPTIONAL_SECTIONS = ("cstdcheck", "local")

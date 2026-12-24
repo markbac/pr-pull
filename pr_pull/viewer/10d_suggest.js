@@ -40,14 +40,26 @@ function addedFor(f){
  addedCache.set(f.path,out);return out;
 }
 const PROTO=/^\s*(?:extern\s+)?[A-Za-z_][\w\s*]*[\s*]\w+\s*\([^;{]*\)\s*;/;
+// Metric limits that a comparison with the target branch says this PR made worse, in functions it changed.
+function worsenedMetrics(){
+ const num=n=>String(Math.round(n*100)/100);
+ return (D.analysis?D.analysis.findings:[]).filter(q=>q.metric&&q.func&&q.status==='worsened'&&inIter(q,latestId())).flatMap(q=>{
+  const f=D.files.find(x=>x.path===q.path);if(!f)return[];
+  // Comment on a changed line: GitHub refuses comments on lines outside the diff.
+  const at=q.end?addedFor(f).find(o=>o.n>=q.line&&o.n<=q.end):{n:q.line,s:''};
+  return at?[{kind:'metric',path:f.path,line:at.n,code:at.s.trim().slice(0,160),sub:q.metric,func:q.func,title:'Metric got worse',
+   text:q.func+'(): '+(q.desc||q.msg)+', and this '+prov().request+' made it worse'+(q.value!=null&&q.limit!=null?' (it is now '+num(q.value)+', the limit is '+num(q.limit)+')':'')+'. Could it be simplified or split up?'}]:[];
+ });
+}
 function structural(){
- const out=[],S=D.stats||{},ch=S.churn||{},cx=S.complexity||{},L=latestId();
+ const out=worsenedMetrics(),S=D.stats||{},ch=S.churn||{},cx=S.complexity||{},L=latestId();
+ const said=new Set(out.filter(s=>s.sub==='cyclomatic_complexity').map(s=>s.path+'|'+s.func));
  D.files.forEach(f=>{
   const c=ch[f.path],x=cx[f.path];
   if(f.binary)return;
   if(c&&f.change==='edit'&&c.add===0&&c.del===0&&contentAt(f,0)!==contentAt(f,L))
    out.push({kind:'format',path:f.path,line:null,title:'Formatting-only change',text:'This file only has formatting changes (spacing, blank lines or line breaks). Could it be left out of this '+prov().request+' so the history and blame stay clean?'});
-  if(x)(x.top||[]).forEach(t=>{if(t.cc>=15&&(t.was==null||t.cc>t.was))out.push({kind:'complexity',path:f.path,line:null,title:'Complex function',text:t.name+'() has a cyclomatic complexity of '+t.cc+(t.was!=null?' (it was '+t.was+')':'')+'. Could it be split up, and is every branch covered by a test?'})});
+  if(x)(x.top||[]).forEach(t=>{if(t.cc>=15&&(t.was==null||t.cc>t.was)&&!said.has(f.path+'|'+t.name))out.push({kind:'complexity',path:f.path,line:null,title:'Complex function',text:t.name+'() has a cyclomatic complexity of '+t.cc+(t.was!=null?' (it was '+t.was+')':'')+'. Could it be split up, and is every branch covered by a test?'})});
   if(c&&c.rework>=40)out.push({kind:'rework',path:f.path,line:null,title:'Heavily reworked',text:'About '+c.rework+' lines in this file were changed again after the '+prov().iter+' that first touched them. Has the latest '+prov().iter+' been checked against the earlier comments?'});
   if(/\.(h|hpp)$/i.test(f.path)&&f.change==='edit'){
    const a=contentAt(f,0),b=contentAt(f,L);
@@ -75,7 +87,7 @@ function sugAll(){
  const out=[];
  D.files.forEach(f=>{if(f.change!=='delete')out.push(...lineRules(f.path,addedFor(f)))});
  out.push(...structural());
- out.forEach(s=>{s.id=[s.kind,s.path||'',s.line||'',s.text.length].join('|')});
+ out.forEach(s=>{s.id=[s.kind,s.path||'',s.line||'',s.text.length,...(s.sub?[s.sub]:[])].join('|')});
  return sugCache=out;
 }
 const sugOpen=()=>sugAll().filter(s=>!sug.dismissed[s.id]&&!sug.added[s.id]);
@@ -97,12 +109,12 @@ function sugCard(s){
    f&&!s.line?el('button',{onclick:()=>{st.file=D.files.indexOf(f);st.tab='diff';st.from=0;st.to=latestId();render()}},'Open file'):null,
    gone?el('button',{onclick:()=>{delete sug.dismissed[s.id];saveSug();render()}},'Restore'):done?null:el('button',{onclick:()=>{sug.dismissed[s.id]=1;saveSug();render()}},'Dismiss')));
 }
-const SUG_KINDS={todo:'Unfinished markers',hardcoded:'Hard-coded addresses',commented:'Commented-out code',debug:'Debug output',alloc:'Dynamic allocation',format:'Formatting-only changes',complexity:'Complex functions',rework:'Heavily reworked files',api:'Public declarations',thread:'Comments possibly not addressed',tests:'Missing tests',size:'PR size'};
+const SUG_KINDS={todo:'Unfinished markers',hardcoded:'Hard-coded addresses',commented:'Commented-out code',debug:'Debug output',alloc:'Dynamic allocation',format:'Formatting-only changes',complexity:'Complex functions',metric:'Metrics that got worse',rework:'Heavily reworked files',api:'Public declarations',thread:'Comments possibly not addressed',tests:'Missing tests',size:'PR size'};
 const sugKindLabel=k=>k==='size'?prov().request+' size':(SUG_KINDS[k]||k);
 let sugKind='all',sugShowDone=false;
 function suggestView(m){
  m.append(el('h2',{},'Suggested comments'),
-  el('p',{class:'mut'},'Rule-based hints from the code in this '+prov().request+' (added lines, complexity, churn and open threads). Nothing is sent anywhere. They are prompts to look, not verdicts: edit the wording, then add to drafts, or dismiss.'));
+  el('p',{class:'mut'},'Rule-based hints from the code in this '+prov().request+' (added lines, complexity, worsened metrics, churn and open threads). Nothing is sent anywhere. They are prompts to look, not verdicts: edit the wording, then add to drafts, or dismiss.'));
  const all=sugAll(),shown=all.filter(s=>(sugKind==='all'||s.kind===sugKind)&&(sugShowDone||(!sug.dismissed[s.id]&&!sug.added[s.id])));
  const kinds=[...new Set(all.map(s=>s.kind))];
  const sel=el('select',{onchange:e=>{sugKind=e.target.value;render()}},el('option',{value:'all'},'All kinds ('+all.length+')'),...kinds.map(k=>el('option',{value:k,...(k===sugKind?{selected:''}:{})},sugKindLabel(k)+' ('+all.filter(s=>s.kind===k).length+')')));
