@@ -219,6 +219,122 @@ class ProviderWordingAndStatuses(unittest.TestCase):
         self.assertIn("Suggestion: Use None instead.", out["prefill"])
 
 
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class FindingsInTheViewer(unittest.TestCase):
+    """The Analysis page, the diff and the summary, run in Node with a stand-in for the page."""
+
+    def run_js(self, findings, resolved=(), expr="{}", setup=""):
+        pr, iters, files, history, threads = _sample_bundle("github")
+        before = [f"int v{i};" for i in range(1, 13)]
+        after = [*before[:1], "int changed;", *before[2:]]
+        history = {"/src/a.c": [(0, "\n".join(before).encode()), (1, "\n".join(after).encode())]}
+        common = {"path": "/src/a.c", "raw": "src/a.c", "sev": "warning", "tool": "T", "src": "s", "iter": 1, "build": 7}
+        analysis = {
+            "builds": [make_build(id=7, number="7", iter=1, status="completed", result="succeeded", pipeline="ci")],
+            "findings": [{**common, **f} for f in findings], "resolved": [{**common, **f} for f in resolved]}
+        data = viewer.build_data(pr, iters, files, history, [], "org/repo", analysis, provider="github")
+        js = "".join(p.read_text("utf-8") for p in sorted(viewer.VIEWER_DIR.glob("[0-9]*.js"))
+                     if p.name not in ("11_render.js", "12_layout.js"))  # these start the page
+        harness = """
+const makeNode = tag => ({tag, attrs: {}, kids: [], className: '', style: {},
+  setAttribute(k, v) { this.attrs[k] = v; }, append(...xs) { this.kids.push(...xs); },
+  replaceChildren(...xs) { this.kids = xs; },
+  text() { return this.kids.map(k => k && k.text ? k.text() : String(k ?? '')).join(''); },
+  all(t) { return this.kids.flatMap(k => k && k.all ? [...(k.tag === t ? [k] : []), ...k.all(t)] : []); }});
+global.document = {getElementById: () => ({textContent: JSON.stringify(DATA)}), createElement: makeNode,
+  querySelector: () => null};
+global.localStorage = {getItem: () => null, setItem() {}};
+""" + js + """
+prepAnalysis();
+st.anf.sev = 'all';
+const page = () => { const m = makeNode('section'); analysisView(m); return m; };
+const diffPage = () => { const f = D.files[0]; return diffView(f, contentAt(f, 0), contentAt(f, 1)); };
+const over = () => { const m = makeNode('section'); overview(m); return m.text(); };
+""" + setup + "\nconsole.log(JSON.stringify(" + expr + "));"
+        r = subprocess.run(["node", "-"], input="const DATA = " + json.dumps(data) + ";\n" + harness,
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    META = {"line": 2, "rule": "STR31-C", "msg": "strcpy is unbounded", "desc": "Guarantee enough space",
+            "standard": "SEI CERT C", "cwe": ["CWE-120", "CWE-119"], "help": "https://example.test/STR31-C", "func": "cp",
+            "places": [{"raw": "src/b.h", "path": None, "line": 3, "msg": "buffer declared here"}]}
+
+    def test_cards_show_standard_cwe_help_and_further_places_on_both_pages(self):
+        out = self.run_js([self.META], expr="[page(), diffPage()].map(n => ({text: n.text(), "
+                                            "links: n.all('a').map(a => a.attrs)}))")
+        for where in out:
+            for part in ("Guarantee enough space", "SEI CERT C", "CWE-120", "CWE-119", "in cp",
+                         "src/b.h:3", "buffer declared here", "Rule help"):
+                self.assertIn(part, where["text"])
+            link = next(a for a in where["links"] if a["href"] == "https://example.test/STR31-C")
+            self.assertEqual((link["target"], link["rel"]), ("_blank", "noopener"))
+
+    def test_card_without_metadata_has_no_empty_extras(self):
+        out = self.run_js([{"line": 2, "rule": "R", "msg": "m"}], expr="page().text()")
+        self.assertNotIn("Rule help", out)
+        self.assertNotIn("undefined", out)
+
+    def test_description_is_not_repeated_when_the_message_has_it(self):
+        out = self.run_js([{"line": 2, "msg": "Do not call system (ENV33-C)", "desc": "Do not call system"}], expr="page().text()")
+        self.assertEqual(out.count("Do not call system"), 1)
+
+    def test_category_groups_by_standard_and_the_card_shows_the_level_in_it(self):
+        misra = {"line": 2, "msg": "m", "rule": "misra-c-2012:15.1", "standard": "MISRA C:2012", "category": "required"}
+        barr = {**misra, "rule": "barr-c-2018:6.1.e", "standard": "BARR-C:2018"}
+        other = {"line": 2, "msg": "m", "rule": "X1", "category": "security"}
+        out = self.run_js([misra, barr, other], expr="[D.analysis.findings.map(cat), page().text()]")
+        self.assertEqual(out[0], ["MISRA", "BARR-C:2018", "security"])
+        self.assertIn("MISRA C:2012 (required)", out[1])
+
+    STATES = [{"line": 8, "msg": "is-new", "status": "new", "baseline": True},
+              {"line": 9, "msg": "is-worse", "status": "worsened", "baseline": True},
+              {"line": 2, "msg": "is-old", "status": "unchanged", "baseline": True},
+              {"line": 2, "msg": "plain-changed-line"},
+              {"line": 11, "msg": "plain-other-line"}]
+    GONE = [{"line": 4, "msg": "was-here", "status": "resolved", "baseline": True, "func": "old_fn"}]
+
+    def shown(self, text):
+        return [f["msg"] for f in self.STATES + self.GONE if f["msg"] in text]
+
+    def test_baseline_state_wins_over_the_changed_lines(self):
+        out = self.run_js(self.STATES, self.GONE, "[page().text(), diffPage().text()]")
+        want = ["is-new", "is-worse", "plain-changed-line"]
+        self.assertEqual(self.shown(out[0]), [*want, "was-here"])
+        self.assertEqual(self.shown(out[1]), want)  # a resolved finding has no line to show it at
+
+    def test_status_filter_can_show_only_worsened(self):
+        out = self.run_js(self.STATES, self.GONE, "{menu: SHOW(), worse: (st.show = 'worsened', diffPage().text()), "
+                                                  "both: (st.show = 'changed', diffPage().text())}")
+        self.assertIn(["worsened", "Worsened"], out["menu"])
+        self.assertEqual(self.shown(out["worse"]), ["is-worse"])
+        self.assertEqual(self.shown(out["both"]), ["is-new", "is-worse", "plain-changed-line"])
+
+    def test_resolved_findings_are_listed_per_file_and_follow_the_text_filter(self):
+        out = self.run_js(self.STATES, self.GONE, "[page().text(), (st.anf.text = 'nothing like it', page().text())]")
+        self.assertIn("Resolved by this PR (1)", out[0])
+        self.assertIn("in old_fn", out[0])
+        self.assertNotIn("was-here", out[1])
+
+    def test_counts_in_the_overview_and_the_review_summary(self):
+        counts = "1 new, 1 worsened, 1 resolved"
+        overview, summary = self.run_js(self.STATES, self.GONE, "[over(), summaryMd()]")
+        self.assertIn(counts, overview)
+        self.assertIn("- Compared with the baseline: " + counts, summary)
+
+    def test_without_baseline_states_nothing_changes(self):
+        plain = [f for f in self.STATES if not f.get("baseline")] + [
+            {"line": 11, "msg": "cstat-new-elsewhere", "status": "new"}]
+        out = self.run_js(plain, expr="[page().text(), diffPage().text(), over(), summaryMd()]")
+        for text in out:
+            self.assertNotIn("Resolved by", text)
+            self.assertNotIn("baseline", text)
+        for text in out[:2]:
+            self.assertIn("plain-changed-line", text)
+            self.assertNotIn("plain-other-line", text)
+            self.assertNotIn("cstat-new-elsewhere", text)
+
+
 class ReportWording(unittest.TestCase):
     def test_summary_markdown_wording_per_provider(self):
         for name, heading, rev_hdr, it_hdr, it_word in (
@@ -236,6 +352,27 @@ class ReportWording(unittest.TestCase):
             self.assertIn(rev_hdr, md)
             self.assertIn(it_hdr, md)
             self.assertIn(it_word, md)
+
+    def _findings_md(self, findings, resolved=()):
+        pr, iters, files, _history, threads = _sample_bundle("github")
+        builds = [make_build(id=i, number=str(i), iter=i, status="completed", result="succeeded", pipeline="ci")
+                  for i in (1, 2)]
+        return report.render(pr, files, threads, iters, provider="github",
+                             analysis={"builds": builds, "findings": findings, "resolved": list(resolved)})
+
+    def test_summary_counts_new_worsened_and_resolved_of_the_latest_build(self):
+        def f(status, it=2, **kw):
+            return {"path": "/src/a.c", "line": 1, "sev": "warning", "rule": "R", "msg": "m", "iter": it,
+                    "status": status, "baseline": True, **kw}
+        md = self._findings_md([f("new"), f("new"), f("worsened"), f("unchanged"), f("new", it=1),
+                                f("new", baseline=False)], [f("resolved"), f("resolved", it=1)])
+        self.assertIn("Compared with the baseline (commit 2): 2 new, 1 worsened, 1 resolved.", md)
+        self.assertIn("6 findings, 6 in files changed", md)  # resolved ones are not findings any more
+
+    def test_summary_without_baseline_states_is_unchanged(self):
+        md = self._findings_md([{"path": "/src/a.c", "line": 1, "sev": "warning", "rule": "R", "msg": "m",
+                                 "iter": 2, "status": "new"}])
+        self.assertNotIn("baseline", md)
 
 
 def _hex_to_rgb(color):

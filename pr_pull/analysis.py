@@ -75,18 +75,80 @@ def _uri_path(uri):
     return uri[8:] if uri.startswith("file:///") else uri
 
 
+# How a SARIF result compares with the reference its tool was given, as a finding status.
+BASELINE_STATUS = {"new": "new", "updated": "worsened", "unchanged": "unchanged", "absent": "resolved"}
+
+
+def _dict(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _text(value):
+    return value if isinstance(value, str) else ""
+
+
+def _location(loc):
+    """(raw path, line, column) of a SARIF location."""
+    phys = _dict(_dict(loc).get("physicalLocation"))
+    region = _dict(phys.get("region"))
+    return (_uri_path(_dict(phys.get("artifactLocation")).get("uri")),
+            region.get("startLine"), region.get("startColumn"))
+
+
+def _sarif_rule(rules, res):
+    """The rule a result refers to: by index, unless the index and the rule id disagree."""
+    rid, index = res.get("ruleId"), res.get("ruleIndex")
+    if isinstance(index, int) and 0 <= index < len(rules) and rid in (None, "", rules[index].get("id")):
+        return rules[index]
+    return next((r for r in rules if rid and r.get("id") == rid), {})
+
+
+def _cwe_ids(props):
+    """CWE ids from `cwe` and from `external/cwe/...` tags, once each."""
+    cwe, tags = props.get("cwe"), props.get("tags")
+    found = [str(c) for c in (cwe if isinstance(cwe, list) else [cwe])]
+    found += [t for t in (tags if isinstance(tags, list) else []) if _text(t).startswith("external/cwe/")]
+    numbers = [m.group(1) for m in (re.search(r"(\d+)$", c) for c in found) if m]
+    return list(dict.fromkeys(f"CWE-{int(n)}" for n in numbers))
+
+
+def _sarif_extras(rule, res):
+    """What a rule and a result say beyond the common fields. Only what is there, so that
+    findings of tools without it look as they always did."""
+    props, own = _dict(rule.get("properties")), _dict(res.get("properties"))
+    url = _text(rule.get("helpUri"))
+    status = BASELINE_STATUS.get(_text(res.get("baselineState")))
+    places = []
+    for loc in (res.get("locations") or [])[1:] + (res.get("relatedLocations") or []):
+        raw, line, _ = _location(loc)
+        if raw:
+            places.append({"raw": raw, "line": line, "msg": _text(_dict(_dict(loc).get("message")).get("text"))})
+    extras = {
+        "desc": _text(_dict(rule.get("shortDescription")).get("text")),
+        "help": url if url.lower().startswith(("https://", "http://")) else "",  # it becomes a link
+        "standard": _text(props.get("standardName")) or _text(props.get("standard")),
+        "cwe": _cwe_ids(props),
+        "category": _text(own.get("category")) or _text(props.get("category")),
+        "func": _text(own.get("function")),
+        "places": places,
+        "status": status,
+        "baseline": bool(status),  # the status comes from a comparison, not from the changed lines
+    }
+    return {k: v for k, v in extras.items() if v}
+
+
 def parse_sarif(doc, src):
     out = []
     for run in doc.get("runs") or []:
         driver = ((run.get("tool") or {}).get("driver")) or {}
+        rules = [_dict(r) for r in driver.get("rules") or []]
         for res in run.get("results") or []:
-            phys = ((res.get("locations") or [{}])[0].get("physicalLocation")) or {}
-            region = phys.get("region") or {}
+            raw, line, col = _location((res.get("locations") or [{}])[0])
+            rule = _sarif_rule(rules, res)
             msg = (res.get("message") or {}).get("text") or ""
-            out.append(finding(raw=_uri_path((phys.get("artifactLocation") or {}).get("uri")),
-                               line=region.get("startLine"), col=region.get("startColumn"),
-                               sev=_sev(res.get("level") or "warning"), rule=res.get("ruleId") or "",
-                               msg=msg, src=src, tool=driver.get("name", "")))
+            out.append(finding(raw=raw, line=line, col=col,
+                               sev=_sev(res.get("level") or "warning"), rule=res.get("ruleId") or rule.get("id") or "",
+                               msg=msg, src=src, tool=driver.get("name", ""), **_sarif_extras(rule, res)))
     return out
 
 
@@ -277,7 +339,8 @@ def map_paths(findings, repo_paths):
     by_name = {}
     for p in repo_paths:
         by_name.setdefault(p.rsplit("/", 1)[-1].lower(), []).append(p)
-    for f in findings:
+    places = [p for f in findings for p in f.get("places") or []]
+    for f in [*findings, *places]:
         norm = (f.get("raw") or "").replace("\\", "/")
         best = None
         for p in by_name.get(norm.rsplit("/", 1)[-1].lower(), []):
@@ -369,7 +432,7 @@ def collect(provider, pr, pr_id, iterations, entries, opts, out):
             all_builds = provider.list_builds(pr_id, pr, iterations)
             builds = [b for b in all_builds if matches_pipeline(cfg, b.get("pipeline", ""))]
             repo_paths = [c["path"] for c in entries]
-            result = {"builds": [], "findings": []}
+            result = {"builds": [], "findings": [], "resolved": []}
             call_opts = {**opts, "config": cfg}
             for b in builds:
                 cached = opts["cache"].get(b["id"])
@@ -377,12 +440,16 @@ def collect(provider, pr, pr_id, iterations, entries, opts, out):
                     cached = provider.build_findings(b, call_opts, out / "analysis")
                     if b.get("status") == "completed":
                         opts["cache"][b["id"]] = cached
-                seen = set()
+                seen = {}
                 for f in map_paths([dict(x) for x in cached], repo_paths):
-                    key = (f["raw"], f["line"], f["rule"], f["msg"])
-                    if key not in seen:  # the same issue is often reported by the step and the report
-                        seen.add(key)
-                        result["findings"].append({**f, "build": b["id"], "iter": b["iter"]})
+                    into = "resolved" if f.get("status") == "resolved" else "findings"
+                    key = (into, f["raw"], f["line"], f["rule"], f["msg"])
+                    if key in seen:  # the same issue is often reported by the step and the report
+                        for k, v in f.items():
+                            seen[key].setdefault(k, v)
+                    else:
+                        seen[key] = {**f, "build": b["id"], "iter": b["iter"]}
+                        result[into].append(seen[key])
                 result["builds"].append({
                     "id": b["id"], "number": b["number"], "iter": b["iter"],
                     "result": b["result"], "pipeline": b["pipeline"], "url": b["url"],

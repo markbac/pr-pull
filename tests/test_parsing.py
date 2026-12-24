@@ -7,6 +7,35 @@ from pr_pull.versions import safe_dest
 from pathlib import Path
 
 
+CODELENS = {"runs": [{
+    "tool": {"driver": {"name": "CodeLens", "rules": [
+        {"id": "CODELENS-CYCLOMATIC_COMPLEXITY", "name": "CyclomaticComplexity",
+         "shortDescription": {"text": "Cyclomatic complexity exceeds the threshold"},
+         "properties": {"metric": "cyclomatic_complexity", "standard": "codelens-metrics",
+                        "standardName": "CodeLens metric thresholds"}},
+        {"id": "cert-c-2016:STR31-C", "helpUri": "https://example.test/cert/STR31-C",
+         "shortDescription": {"text": "Guarantee that storage for strings has sufficient space"},
+         "properties": {"category": "security", "standard": "cert-c-2016", "standardName": "SEI CERT C",
+                        "cwe": ["CWE-120"], "tags": ["external/cwe/cwe-120", "external/cwe/cwe-119", "security"]}},
+    ]}},
+    "results": [
+        {"ruleId": "CODELENS-CYCLOMATIC_COMPLEXITY", "ruleIndex": 0, "level": "warning",
+         "message": {"text": "Metric breach: 'cyclomatic_complexity' value is 29 (threshold is 15)"},
+         "locations": [{"physicalLocation": {"artifactLocation": {"uri": "src/a.c", "uriBaseId": "%SRCROOT%"},
+                                             "region": {"startLine": 2}}}],
+         "properties": {"metric": "cyclomatic_complexity", "value": 29, "threshold": 15, "function": "grow"},
+         "baselineState": "updated"},
+        {"ruleId": "cert-c-2016:STR31-C", "ruleIndex": 1, "level": "error", "message": {"text": "strcpy is unbounded"},
+         "locations": [
+             {"physicalLocation": {"artifactLocation": {"uri": "src/a.c"}, "region": {"startLine": 9}}},
+             {"physicalLocation": {"artifactLocation": {"uri": "src/a.c"}, "region": {"startLine": 12}}}],
+         "relatedLocations": [
+             {"physicalLocation": {"artifactLocation": {"uri": "src/b.h"}, "region": {"startLine": 3}},
+              "message": {"text": "buffer declared here"}}],
+         "baselineState": "new"},
+    ]}]}
+
+
 class ParseTarget(unittest.TestCase):
     URL = "https://ado.example.test/tfs/Coll/Some%20Project/_git/Repo/pullrequest/42"
 
@@ -67,6 +96,74 @@ class Parsers(unittest.TestCase):
                                       "region": {"startLine": 4}}}]}]}]}
         f = A.parse_sarif(sarif, "s")
         self.assertEqual((f[0]["line"], f[0]["sev"], f[0]["rule"], f[0]["tool"]), (4, "error", "R", "T"))
+
+    def test_sarif_without_rule_metadata_or_states_adds_nothing(self):
+        sarif = {"runs": [{"tool": {"driver": {"name": "T"}}, "results": [
+            {"ruleId": "R", "message": {"text": "bad"}, "locations": [
+                {"physicalLocation": {"artifactLocation": {"uri": "a.c"}, "region": {"startLine": 4}}}]}]}]}
+        self.assertEqual(A.parse_sarif(sarif, "s"), [
+            {"raw": "a.c", "line": 4, "col": None, "sev": "warning", "rule": "R", "msg": "bad", "src": "s", "tool": "T"}])
+
+    def test_sarif_keeps_rule_metadata(self):
+        f = {x["rule"]: x for x in A.parse_sarif(CODELENS, "s")}
+        cert = f["cert-c-2016:STR31-C"]
+        self.assertEqual(cert["desc"], "Guarantee that storage for strings has sufficient space")
+        self.assertEqual(cert["help"], "https://example.test/cert/STR31-C")
+        self.assertEqual(cert["standard"], "SEI CERT C")
+        self.assertEqual(cert["cwe"], ["CWE-120", "CWE-119"])  # from properties.cwe and the tags, once each
+        self.assertEqual(cert["category"], "security")
+        metric = f["CODELENS-CYCLOMATIC_COMPLEXITY"]
+        self.assertEqual((metric["standard"], metric["func"]), ("CodeLens metric thresholds", "grow"))
+        self.assertNotIn("cwe", metric)
+        self.assertNotIn("help", metric)
+
+    def test_sarif_keeps_further_and_related_locations(self):
+        cert = next(x for x in A.parse_sarif(CODELENS, "s") if x["rule"].startswith("cert"))
+        A.map_paths([cert], ["/src/a.c", "/src/b.h"])
+        self.assertEqual(cert["places"], [
+            {"raw": "src/a.c", "line": 12, "msg": "", "path": "/src/a.c"},
+            {"raw": "src/b.h", "line": 3, "msg": "buffer declared here", "path": "/src/b.h"}])
+
+    def test_sarif_finds_the_rule_by_id_when_the_index_is_missing_or_wrong(self):
+        def desc(**result):
+            run = {"tool": {"driver": {"name": "T", "rules": [
+                {"id": "A", "shortDescription": {"text": "a"}}, {"id": "B", "shortDescription": {"text": "b"}}]}},
+                "results": [result]}
+            f = A.parse_sarif({"runs": [run]}, "s")[0]
+            return f["rule"], f.get("desc")
+        self.assertEqual(desc(ruleId="B"), ("B", "b"))
+        self.assertEqual(desc(ruleId="B", ruleIndex=0), ("B", "b"))
+        self.assertEqual(desc(ruleIndex=1), ("B", "b"))
+        self.assertEqual(desc(ruleIndex=9), ("", None))
+        self.assertEqual(desc(ruleId="C", ruleIndex=-1), ("C", None))
+
+    def test_sarif_help_link_must_be_a_web_address(self):
+        for uri, want in (("https://example.test/r", "https://example.test/r"), ("javascript:alert(1)", None),
+                          ("data:text/html,x", None), (7, None)):
+            run = {"tool": {"driver": {"name": "T", "rules": [{"id": "R", "helpUri": uri}]}},
+                   "results": [{"ruleId": "R"}]}
+            self.assertEqual(A.parse_sarif({"runs": [run]}, "s")[0].get("help"), want)
+
+    def test_sarif_oddly_typed_metadata_is_ignored(self):
+        rules = [None, {"id": "R", "shortDescription": "x", "properties": {"cwe": 79, "tags": "t", "standard": ["s"]}},
+                 {"id": "S", "properties": []}]
+        run = {"tool": {"driver": {"name": "T", "rules": rules}},
+               "results": [{"ruleId": "R", "properties": None, "relatedLocations": [{}]}, {"ruleId": "S"}]}
+        r, s = A.parse_sarif({"runs": [run]}, "s")
+        self.assertEqual(r["cwe"], ["CWE-79"])
+        self.assertFalse({"desc", "standard", "category", "places"} & set(r))
+        self.assertNotIn("cwe", s)
+
+    def test_sarif_baseline_states(self):
+        def state(**result):
+            f = A.parse_sarif({"runs": [{"results": [{"ruleId": "R", **result}]}]}, "s")[0]
+            return f.get("status"), f.get("baseline")
+        self.assertEqual(state(baselineState="new"), ("new", True))
+        self.assertEqual(state(baselineState="updated"), ("worsened", True))
+        self.assertEqual(state(baselineState="unchanged"), ("unchanged", True))
+        self.assertEqual(state(baselineState="absent"), ("resolved", True))
+        self.assertEqual(state(), (None, None))
+        self.assertEqual(state(baselineState="other"), (None, None))
 
     def test_cppcheck_xml(self):
         xml = '<results><errors><error id="x" severity="style" msg="m"><location file="a.c" line="3"/></error></errors></results>'

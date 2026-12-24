@@ -111,7 +111,7 @@ flowchart TB
 | `pr_pull/viewer/04_highlight.js` | Lightweight syntax highlighter for C/C++, Python, JS/TS, Rust, Go, Java, C#, shell, JSON, YAML, etc. |
 | `pr_pull/viewer/05_diff.js` | Myers/LCS line diff, whitespace normalization, C-like token reflow detection, and intra-line word highlight ranges. |
 | `pr_pull/viewer/06_comments.js` | Thread cards and inline reply editor (automatically hiding status controls on non-resolvable `comment` threads). |
-| `pr_pull/viewer/07_analysis.js` | Static analysis filtering (severity, category, status, changed lines, PR files) and findings view. |
+| `pr_pull/viewer/07_analysis.js` | Static analysis filtering (severity, category, status, changed lines or baseline state, PR files), rule metadata on finding cards, and findings view with the resolved list. |
 | `pr_pull/viewer/08_diffview.js` | Side-by-side and unified diff table renderer with inline comment threads, inline findings, and click-to-comment line numbers. |
 | `pr_pull/viewer/09_overview.js` | Overview header, reviewers/approvals, PR description, iterations table, builds summary, and general threads. |
 | `pr_pull/viewer/10_review.js` | Review progress ticks, file/change keyboard navigation, per-file git history + live diff-against-commit, "At a glance" cards, and "Where to look first" ranking. |

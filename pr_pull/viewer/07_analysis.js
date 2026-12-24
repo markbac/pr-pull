@@ -1,8 +1,16 @@
 /* ---------- static analysis findings ---------- */
-const cat=f=>{if(f.category)return f.category;const r=f.rule||'';if(/^MISRA/i.test(r))return 'MISRA';if(/^CERT/i.test(r))return 'CERT';if(/^AUTOSAR/i.test(r))return 'AUTOSAR';if(f.tool==='C-STAT')return 'C-STAT other';return f.tool||'Build and compiler'};
-const sevOk=f=>(st.anf.cat==='all'||cat(f)===st.anf.cat)&&(st.show==='all'||!f.status||f.status==='new'||(st.show==='changed'&&f.status==='changed'))&&(st.anf.sev==='all'||(st.anf.sev==='error'?f.sev==='error':f.sev!=='note'));
+const cat=f=>{if(f.category&&!f.standard)return f.category;const r=f.rule||'';if(/^MISRA/i.test(r))return 'MISRA';if(/^CERT/i.test(r))return 'CERT';if(/^AUTOSAR/i.test(r))return 'AUTOSAR';if(f.tool==='C-STAT')return 'C-STAT other';return f.standard||f.tool||'Build and compiler'};
+const showOk=f=>st.show==='all'||(st.show==='worsened'?f.status==='worsened':!f.status||f.status==='new'||(st.show==='changed'&&(f.status==='changed'||f.status==='worsened')));
+const sevOk=f=>(st.anf.cat==='all'||cat(f)===st.anf.cat)&&showOk(f)&&(st.anf.sev==='all'||(st.anf.sev==='error'?f.sev==='error':f.sev!=='note'));
 const hasStatus=()=>!!D.analysis&&D.analysis.findings.some(f=>f.status);
-const SHOW=()=>[['all','All findings'],['new','New in this '+prov().request],['changed','New and changed']];
+const SHOW=()=>[['all','All findings'],['new','New in this '+prov().request],['changed','New and changed'],['worsened','Worsened']];
+// A tool that compared with a baseline knows better than the changed lines what this PR introduced.
+const introduced=(f,onChangedLine)=>f.baseline?f.status!=='unchanged':onChangedLine(f);
+const resolvedIn=to=>D.analysis?(D.analysis.resolved||[]).filter(f=>inIter(f,to)):[];
+function baselineCounts(to){
+ const fs=D.analysis.findings.filter(f=>f.baseline&&inIter(f,to)),gone=resolvedIn(to).length,n=s=>fs.filter(f=>f.status===s).length;
+ return fs.length||gone?n('new')+' new, '+n('worsened')+' worsened, '+gone+' resolved':'';
+}
 function prepAnalysis(){if(D.analysis)D.analysis.findings.forEach((f,i)=>{f.id=i})}
 function anIter(to){
  let b=null;
@@ -29,10 +37,16 @@ function commentOnFinding(fd,slot){
  slot.replaceChildren(editor({value:val,placeholder:'Comment',
   onAdd:text=>addDraft({kind:'new',path:fd.path,line:fd.line,endOffset:Math.max(2,last.length+1),iter:fd.iter,tid:fo&&fo.tid,text})}));
 }
+function findingMeta(fd){
+ const about=[fd.desc&&fd.msg.includes(fd.desc)?'':fd.desc,fd.standard&&fd.category?fd.standard+' ('+fd.category+')':fd.standard,...(fd.cwe||[]),fd.func?'in '+fd.func:''].filter(Boolean).join(' · ');
+ return [about||fd.help?el('div',{class:'mut'},about,about&&fd.help?' · ':'',fd.help?el('a',{href:fd.help,target:'_blank',rel:'noopener'},'Rule help'):null):null,
+  ...(fd.places||[]).map(p=>el('div',{class:'mut'},'Also: '+(p.path||p.raw)+(p.line?':'+p.line:'')+(p.msg?' '+p.msg:'')))];
+}
 function findingBlock(fd,withGoto){
  const slot=el('div');
  return el('div',{class:'finding '+fd.sev,...(withGoto?{}:{id:'fd-'+fd.id})},
   sevBadge(fd.sev),fd.status?el('span',{class:'mut'},' ('+fd.status+') '):null,' ',fd.rule?el('code',{},fd.rule):null,' ',fd.msg,
+  ...findingMeta(fd),
   fd.suggestion?el('div',{class:'mut'},'Suggestion: ',fd.suggestion):null,
   el('div',{class:'mut'},(fd.tool?fd.tool+' · ':'')+fd.src+' · '+(fd.local?'local check':'build '+fd.build)+' · '+itLabel(fd.iter)),
   withGoto&&fd.path?el('button',{onclick:()=>goToFinding(fd)},'Go to code'):null,
@@ -68,14 +82,15 @@ function analysisView(m){
  text.oninput=()=>{st.anf.text=text.value;refill()};
  m.append(el('div',{class:'filters'},el('label',{},cap(prov().iter)+' ',sel(iters.map(i=>[i,itLabel(i)]),st.anf.iter,v=>{st.anf.iter=+v})),
   text,
-  chk('Only lines changed by this '+prov().request,st.anf.changed,v=>{st.anf.changed=v}),
+  chk(a.findings.some(f=>f.baseline)?'Only findings introduced by this '+prov().request:'Only lines changed by this '+prov().request,st.anf.changed,v=>{st.anf.changed=v}),
   chk('Only files in this '+prov().request,st.anf.inPr,v=>{st.anf.inPr=v})),sum,list);
  function refill(){
   list.replaceChildren();
   const q=st.anf.text.toLowerCase();
-  const fs=a.findings.filter(f=>inIter(f,st.anf.iter)&&sevOk(f)&&(!st.anf.inPr||f.path)&&
-   (!q||((f.path||f.raw)+' '+f.rule+' '+f.msg).toLowerCase().includes(q))&&
-   (!st.anf.changed||(()=>{const fo=D.files.find(x=>x.path===f.path);return fo&&f.line&&changedLines(fo,f.iter).has(f.line)})()));
+  const hasText=f=>!q||((f.path||f.raw)+' '+f.rule+' '+f.msg).toLowerCase().includes(q);
+  const onChanged=f=>{const fo=D.files.find(x=>x.path===f.path);return fo&&f.line&&changedLines(fo,f.iter).has(f.line)};
+  const fs=a.findings.filter(f=>inIter(f,st.anf.iter)&&sevOk(f)&&(!st.anf.inPr||f.path)&&hasText(f)&&
+   (!st.anf.changed||introduced(f,onChanged)));
   const c=s=>fs.filter(f=>f.sev===s).length;const CAP=300;
   sum.textContent=fs.length+' shown ('+c('error')+' errors, '+c('warning')+' warnings, '+c('note')+' notes) of '+a.findings.filter(f=>inIter(f,st.anf.iter)).length+' for this '+prov().iter;
   const groups=new Map();
@@ -85,6 +100,11 @@ function analysisView(m){
   for(const f of fs){const k=f.path||f.raw||'(no file)';if(!groups.has(k))groups.set(k,[]);groups.get(k).push(f)}
   for(const[k,g]of groups)list.append(el('h4',{class:'fh'},k+(g[0].path?'':' (not in this '+prov().request+')')),...g.map(f=>el('div',{},el('span',{class:'mut'},f.line?'line '+f.line:''),findingBlock(f,true))));
   if(!fs.length)list.append(el('p',{class:'mut'},'Nothing matches these filters.'));
+  const gone=resolvedIn(st.anf.iter).filter(hasText),goneBy=new Map();
+  for(const f of gone.slice(0,CAP)){const k=f.path||f.raw||'(no file)';if(!goneBy.has(k))goneBy.set(k,[]);goneBy.get(k).push(f)}
+  if(gone.length)list.append(el('h3',{},'Resolved by this '+prov().request+' ('+gone.length+')'),
+   el('p',{class:'mut'},'In the baseline but not in this '+prov().iter+'. Only the text filter applies here.'+(gone.length>CAP?' Showing the first '+CAP+'.':'')));
+  for(const[k,g]of goneBy)list.append(el('h4',{class:'fh'},k),...g.map(f=>el('div',{class:'finding '+f.sev},sevBadge(f.sev),' ',f.rule?el('code',{},f.rule):null,' ',f.msg,...findingMeta(f))));
  }
  refill();
 }

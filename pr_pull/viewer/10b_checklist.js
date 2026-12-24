@@ -101,7 +101,8 @@ function summaryMd(){
  if(drafts.length){L.push('## My draft comments ('+drafts.length+')','');drafts.forEach(d=>L.push('- '+(d.kind==='reply'?'Reply to #'+d.threadId:(d.path||'General')+(d.line?':'+d.line:''))+': '+clip(d.text,300)));L.push('')}
  if(D.analysis){const fs=D.analysis.findings.filter(f=>inIter(f,latestId())&&f.status==='new').sort((a,b)=>({error:0,warning:1,note:2}[a.sev]-({error:0,warning:1,note:2}[b.sev])));
   L.push('## New static analysis findings ('+fs.length+')','');fs.slice(0,30).forEach(f=>L.push('- '+f.sev+' '+(f.path||'(no file)')+(f.line?':'+f.line:'')+' '+(f.rule||'')+' '+clip(f.msg,160)));
-  if(fs.length>30)L.push('- and '+(fs.length-30)+' more');if(!fs.length)L.push('- None');L.push('')}
+  if(fs.length>30)L.push('- and '+(fs.length-30)+' more');if(!fs.length)L.push('- None');
+  if(baselineCounts(latestId()))L.push('- Compared with the baseline: '+baselineCounts(latestId()));L.push('')}
  L.push('## Files','','| File | Change | Lines | Reviewed | Threads | '+cap(P.open_label)+' |','| --- | --- | --- | --- | --- | --- |');
  D.files.forEach(f=>{const c=ch[f.path],ts=threadsFor(f.path);L.push('| '+mdc(f.path)+' | '+f.change+' | '+(c?'+'+c.add+' -'+c.del:'')+' | '+(revState(f)==='yes'?'yes':revState(f)==='stale'?'changed since':'no')+' | '+ts.length+' | '+ts.filter(isOpenThread).length+' |')});
  return L.join('\n')+'\n';
