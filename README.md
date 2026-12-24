@@ -16,6 +16,8 @@ The provider is chosen automatically from the URL's host. `--add-repo` accepts A
 .\pr_pull.ps1 --add-repo gl-repo  "https://gitlab.com/<group>/<project>"
 ```
 
+**With the other dev tools:** [devtools-installer](https://github.com/markbac/devtools-installer) installs and updates pr-pull on a Windows dev PC, in WSL or in a Windows folder, together with groma, codelens, techwright and the rest.
+
 ### Authentication
 
 - **Azure DevOps Server:** uses `ADO_PAT` if set, else the saved PAT (`.\pr_pull.ps1 --set-pat`), else prompts. Needs Code (Read), plus Code (Read & write) to post comments (optional separate `ADO_PAT_WRITE` / `--set-write-pat`) and Build (Read) for static analysis.
