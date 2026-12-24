@@ -132,6 +132,10 @@ Their findings appear on the Analysis page under their own tool names (with the 
 - **On-demand from CLI or UI:** Pass `--cstdcheck` (or `--cstdcheck-config FILE`), or click **C standards** / **Run C standards check** directly in the `--serve` web UI. Use `--print-cstdcheck-config > .cstdcheck.yml` to generate a fully commented starter config.
 - **Accurate header checks:** When checking `.c` files for `non-static-function`, `pr_pull` automatically fetches matching sibling and locally `#include`d `.h` files from the PR commit even if those headers were not modified in the PR.
 
+## Using CodeLens with pr_pull
+
+[CodeLens](https://github.com/markbac/codelens) checks C, C++ and Python in your pipeline. Publish its SARIF file as an artifact named `codelens-sarif` and `pr_pull` shows each finding with its standard, CWE ids and whether it is new, worsened or resolved. The [user guide](docs/user-guide.md#using-codelens-with-pr_pull) has the pipeline steps for GitHub, GitLab and Azure DevOps.
+
 ## Static analysis config (`.pr_pull.json`)
 
 When no config file exists, `pr_pull` reads warnings from every pipeline and step and downloads artifacts whose names match the built-in pattern (`analy|lint|sarif|static|cppcheck|tidy|misra|polyspace|codeql|scan|report`), detecting each file's format automatically.

@@ -8,6 +8,8 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
+from . import codelens_fixture
+
 TOKEN = "gl-test-token"
 PROJECT = "acme/sub/widget"
 PROJECT_ENC = "acme%2Fsub%2Fwidget"
@@ -187,7 +189,7 @@ def artifact_zip():
 class MockGitLab:
     """Fake GitLab API v4 server plus a separate host for redirected artifact downloads."""
 
-    def __init__(self, token=TOKEN, project=PROJECT):
+    def __init__(self, token=TOKEN, project=PROJECT, codelens=False):
         self.token = token
         self.project = project
         self.mr = copy.deepcopy(MR)
@@ -200,6 +202,16 @@ class MockGitLab:
         self.version_diffs = copy.deepcopy(VERSION_DIFFS)
         self.compare_diffs = copy.deepcopy(COMPARE_DIFFS)
         self.log = []
+        if codelens:
+            names = {"old_path": "w.cpp", "new_path": "w.cpp", "new_file": False, "deleted_file": False, "renamed_file": False}
+            self.version_diffs[20].append({**names, "diff": codelens_fixture.CPP_PATCH})
+            self.compare_diffs[(SHA["c1"], SHA["c2"])].append(names)
+            self.files.update({(SHA["base"], "w.cpp"): codelens_fixture.CPP_BASE,
+                               (SHA["c1"], "w.cpp"): codelens_fixture.CPP_BASE,
+                               (SHA["c2"], "w.cpp"): codelens_fixture.CPP_HEAD})
+            self.jobs[502].append({"id": 9004, "name": "codelens", "stage": "test", "status": "success",
+                                   "artifacts_file": {"filename": "artifacts.zip"},
+                                   "artifacts": [{"file_type": "archive", "filename": "artifacts.zip"}]})
         self.compare_queries = []
         self.trace_requests = []
         self.support_range = True
@@ -212,7 +224,7 @@ class MockGitLab:
 
             def do_GET(self):
                 mock.artifact_requests.append({k.lower(): v for k, v in self.headers.items()})
-                body = artifact_zip()
+                body = codelens_fixture.artifact_zip() if self.path.endswith("/9004.zip") else artifact_zip()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/zip")
                 self.send_header("Content-Length", str(len(body)))

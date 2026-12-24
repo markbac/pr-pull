@@ -93,8 +93,12 @@ function reviewPanels(m){
   const c=ch[f.path],x=cx[f.path],g=git[f.path],why=[];let score=0;
   const nw=fs.filter(q=>q.path===f.path&&q.status==='new').length;
   const hi=fs.filter(q=>q.path===f.path&&q.sev==='error'&&q.status!=='unchanged').length;
+  const wr=fs.filter(q=>q.path===f.path&&q.status==='worsened').length;
+  const mt=fs.filter(q=>q.path===f.path&&q.metric&&q.status!=='unchanged').length;
   const at=threadsFor(f.path).filter(isOpenThread).length;
   if(nw){why.push(nw+' new finding'+(nw>1?'s':''));score+=5*nw}
+  if(wr){why.push(wr+' worsened finding'+(wr>1?'s':''));score+=5*wr}
+  if(mt){why.push(mt+' metric limit'+(mt>1?'s':'')+' exceeded');score+=3*mt}
   if(hi){why.push(hi+' high severity');score+=3*hi}
   if(at){why.push(at+' '+prov().open_label+' thread'+(at>1?'s':''));score+=2*at}
   if(c&&c.rework>=20){why.push(c.rework+' lines reworked');score+=c.rework/20}
@@ -102,7 +106,7 @@ function reviewPanels(m){
   if(x&&x.maxCc>=15){why.push('complex function (cc '+x.maxCc+')');score+=x.maxCc/5}
   if(g&&g.commits>=10){why.push('busy file ('+g.commits+' commits)');score+=g.commits/3}
   return{f,why,score}}).filter(r=>r.why.length).sort((a,b)=>b.score-a.score).slice(0,10);
- if(rows.length)m.append(el('h3',{},'Where to look first'),el('p',{class:'mut'},'A rough ranking from new findings, high severity, '+prov().open_label+' threads, rework, size, complexity and how busy the file is on the target branch.'),
+ if(rows.length)m.append(el('h3',{},'Where to look first'),el('p',{class:'mut'},'A rough ranking from new and worsened findings, metric limits, high severity, '+prov().open_label+' threads, rework, size, complexity and how busy the file is on the target branch.'),
   tbl(['File','Why'],rows.map(r=>el('tr',{},el('td',{},fileLink(r.f.path,()=>{st.file=D.files.indexOf(r.f);st.tab='diff';st.from=0;st.to=latestId();render()})),el('td',{},r.why.join(', '))))));
 }
 

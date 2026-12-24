@@ -9,6 +9,8 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+from . import codelens_fixture
+
 TOKEN = "test-token"
 SHA = {"base": "b" * 40, "c1": "1" * 40, "c2": "2" * 40}
 FILES = {
@@ -78,10 +80,16 @@ def artifact_zip():
 class MockAdo:
     """Start with .start(), stop with .stop(). `.log` records every POST and PATCH."""
 
-    def __init__(self, token=TOKEN, builds_allowed=True):
+    def __init__(self, token=TOKEN, builds_allowed=True, codelens=False):
         self.token, self.builds_allowed = token, builds_allowed
         self.threads = copy.deepcopy(THREADS)
         self.log = []
+        self.extra_files, self.changes = {}, dict(CHANGES)
+        if codelens:
+            self.extra_files.update({(SHA["base"], "/w.cpp"): codelens_fixture.CPP_BASE,
+                                     (SHA["c1"], "/w.cpp"): codelens_fixture.CPP_BASE,
+                                     (SHA["c2"], "/w.cpp"): codelens_fixture.CPP_HEAD})
+            self.changes.update({k: [*v, ("/w.cpp", "edit", 3)] for k, v in CHANGES.items() if k[0] == 2})
         mock = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -118,12 +126,14 @@ class MockAdo:
                         return self.reply(body={"records": TIMELINE.get(int(m.group(1)), [])})
                     if re.search(r"/builds/\d+/artifacts", u.path):
                         host = self.headers["Host"]
-                        return self.reply(body={"value": [
+                        extra = [{"id": 3, "name": "codelens-sarif", "resource": {
+                            "type": "Container", "downloadUrl": f"http://{host}/_dl/codelens"}}] if codelens else []
+                        return self.reply(body={"value": extra + [
                             {"id": 1, "name": "StaticAnalysisResults", "resource": {
                                 "type": "Container", "downloadUrl": f"http://{host}/_dl/1"}},
                             {"id": 2, "name": "firmware", "resource": {
                                 "type": "Container", "downloadUrl": f"http://{host}/_dl/big"}}]})
-                    return self.reply(body=artifact_zip())
+                    return self.reply(body=codelens_fixture.artifact_zip() if u.path.endswith("/codelens") else artifact_zip())
                 if not self.authed():
                     return
                 ep = re.search(r"/_git/repositories/Repo/(.*)$|/repositories/Repo/(.*)$", u.path)
@@ -144,13 +154,13 @@ class MockAdo:
                     key = (int(m.group(1)), q.get("$compareTo", [None])[0])
                     return self.reply(body={"changeEntries": [
                         {"item": {"path": p}, "changeType": t, "changeTrackingId": i}
-                        for p, t, i in CHANGES[key]] + [
+                        for p, t, i in mock.changes[key]] + [
                         {"item": {"gitObjectType": "commit", "objectId": "b" * 40}, "changeType": "edit"}],  # a submodule: no path
                         "nextSkip": 0})
                 if ep == "pullRequests/5/threads":
                     return self.reply(body={"value": mock.threads})
                 if ep == "items":
-                    data = FILES.get((q["versionDescriptor.version"][0], q["path"][0]))
+                    data = {**FILES, **mock.extra_files}.get((q["versionDescriptor.version"][0], q["path"][0]))
                     return self.reply(404) if data is None else self.reply(body=data)
                 self.reply(404)
 

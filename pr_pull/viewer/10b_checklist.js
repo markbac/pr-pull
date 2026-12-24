@@ -16,6 +16,8 @@ const RISK=[
  [/(cmake|makefile|\.mk$|azure-pipelines|\.ya?ml$|dockerfile|\.gradle|package\.json|requirements.*\.txt)/i,'build or pipeline'],
  [/(config|settings|\.ini$|\.cfg$|\.env)/i,'configuration']];
 const SECRET=[[/-----BEGIN [A-Z ]*PRIVATE KEY-----/,'private key block'],[/(password|passwd|secret|api[_-]?key|token)\s*[:=]\s*["'][^"'\s]{4,}["']/i,'hard-coded credential']];
+// The 2024 CWE Top 25, the edition CodeLens reports against.
+const TOP25=new Set([79,787,89,352,22,125,78,416,862,434,94,20,77,287,269,502,200,863,918,119,476,798,190,400,306].map(n=>'CWE-'+n));
 let riskCache=null;
 function riskyFiles(){
  if(riskCache)return riskCache;
@@ -28,6 +30,8 @@ function riskyFiles(){
    const add=addedFor(f).map(o=>o.s).join('\n');
    if(add)for(const[re,l]of SECRET)if(re.test(add))why.push(l+' added');
   }
+  const weak=D.analysis?D.analysis.findings.filter(q=>q.path===f.path&&inIter(q,latestId())&&q.status!=='unchanged').flatMap(q=>q.cwe||[]).filter(c=>TOP25.has(c)):[];
+  if(weak.length)why.push('security weakness ('+[...new Set(weak)].join(', ')+')');
   if(why.length)out.push({f,why:[...new Set(why)],secret:why.some(w=>/added$/.test(w))});
  });
  return riskCache=out;
@@ -63,7 +67,7 @@ function checklistPanel(m){
   el('button',{onclick:()=>{chk.items=DEFAULT_ITEMS.map(([id,t])=>({id,t}));saveChk();render()}},'Reset list')));
  const rk=riskyFiles();
  m.append(el('h4',{},'Risky areas'));
- m.append(rk.length?tbl(['File','Why'],rk.map(r=>el('tr',{},el('td',{},fileLink(r.f.path,()=>{st.file=D.files.indexOf(r.f);st.tab='diff';st.from=0;st.to=latestId();render()})),el('td',{},r.why.join(', '))))):el('p',{class:'mut'},'No file names or added lines matched the risk patterns.'));
+ m.append(rk.length?tbl(['File','Why'],rk.map(r=>el('tr',{},el('td',{},fileLink(r.f.path,()=>{st.file=D.files.indexOf(r.f);st.tab='diff';st.from=0;st.to=latestId();render()})),el('td',{},r.why.join(', '))))):el('p',{class:'mut'},'No file names, added lines or findings matched the risk patterns.'));
  m.append(el('h4',{},'Still to review ('+left.length+')'));
  m.append(left.length?el('p',{},...left.slice(0,25).flatMap((f,i)=>[i?', ':'',el('a',{href:'#',title:f.path,onclick:e=>{e.preventDefault();st.file=D.files.indexOf(f);st.tab='diff';render()}},splitPath(f.path)[1])]),left.length>25?' and '+(left.length-25)+' more':''):el('p',{},'Every file is ticked as reviewed.'));
  const ta=el('textarea',{class:'notes',rows:'4',placeholder:'Your review notes (included in the exported summary)'});ta.value=chk.notes||'';ta.oninput=()=>{chk.notes=ta.value;saveChk()};

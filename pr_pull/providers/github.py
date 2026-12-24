@@ -910,15 +910,18 @@ class GitHubProvider(Provider):
         anns = self.api.paginate(f"check-runs/{check_run_id}/annotations")
         out = []
         for a in anns:
+            title = a.get("title") or ""
+            codelens = _analysis.codelens_annotation(title)
             out.append(_analysis.finding(
                 raw=a.get("path") or "",
                 line=a.get("start_line") or None,
                 col=a.get("start_column") or None,
                 sev=_ANNOTATION_SEV.get((a.get("annotation_level") or "").lower(), "warning"),
-                rule=a.get("title") or "",
+                rule=codelens or title,
                 msg=(a.get("message") or "").strip(),
                 src=f"check {job_name}",
-                tool=job_name,
+                tool="CodeLens" if codelens else job_name,
+                **({"annotation": True} if codelens else {}),
             ))
         return out
 

@@ -18,6 +18,8 @@ from pr_pull.providers.base import (
     thread as make_thread,
 )
 
+from .support import run_viewer
+
 DATA = {"pr": {"id": 1, "title": "t", "status": "active", "author": "a", "created": "", "source": "s",
                "target": "m", "description": "", "repo": "P/R", "reviewers": []},
         "iterations": [], "files": [], "threads": []}
@@ -233,28 +235,7 @@ class FindingsInTheViewer(unittest.TestCase):
             "builds": [make_build(id=7, number="7", iter=1, status="completed", result="succeeded", pipeline="ci")],
             "findings": [{**common, **f} for f in findings], "resolved": [{**common, **f} for f in resolved]}
         data = viewer.build_data(pr, iters, files, history, [], "org/repo", analysis, provider="github")
-        js = "".join(p.read_text("utf-8") for p in sorted(viewer.VIEWER_DIR.glob("[0-9]*.js"))
-                     if p.name not in ("11_render.js", "12_layout.js"))  # these start the page
-        harness = """
-const makeNode = tag => ({tag, attrs: {}, kids: [], className: '', style: {},
-  setAttribute(k, v) { this.attrs[k] = v; }, append(...xs) { this.kids.push(...xs); },
-  replaceChildren(...xs) { this.kids = xs; },
-  text() { return this.kids.map(k => k && k.text ? k.text() : String(k ?? '')).join(''); },
-  all(t) { return this.kids.flatMap(k => k && k.all ? [...(k.tag === t ? [k] : []), ...k.all(t)] : []); }});
-global.document = {getElementById: () => ({textContent: JSON.stringify(DATA)}), createElement: makeNode,
-  querySelector: () => null};
-global.localStorage = {getItem: () => null, setItem() {}};
-""" + js + """
-prepAnalysis();
-st.anf.sev = 'all';
-const page = () => { const m = makeNode('section'); analysisView(m); return m; };
-const diffPage = () => { const f = D.files[0]; return diffView(f, contentAt(f, 0), contentAt(f, 1)); };
-const over = () => { const m = makeNode('section'); overview(m); return m.text(); };
-""" + setup + "\nconsole.log(JSON.stringify(" + expr + "));"
-        r = subprocess.run(["node", "-"], input="const DATA = " + json.dumps(data) + ";\n" + harness,
-                           capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        return json.loads(r.stdout)
+        return run_viewer(data, expr, "st.anf.sev = 'all';\n" + setup)
 
     META = {"line": 2, "rule": "STR31-C", "msg": "strcpy is unbounded", "desc": "Guarantee enough space",
             "standard": "SEI CERT C", "cwe": ["CWE-120", "CWE-119"], "help": "https://example.test/STR31-C", "func": "cp",
@@ -333,6 +314,94 @@ const over = () => { const m = makeNode('section'); overview(m); return m.text()
             self.assertIn("plain-changed-line", text)
             self.assertNotIn("plain-other-line", text)
             self.assertNotIn("cstat-new-elsewhere", text)
+
+
+    CERT = {"line": 2, "msg": "is-cert", "standard": "SEI CERT C", "cwe": ["CWE-78", "CWE-88"], "status": "new", "baseline": True}
+    PEP = {"line": 8, "msg": "is-pep", "standard": "PEP 8", "status": "new", "baseline": True}
+    METRIC = {"line": 1, "end": 4, "msg": "is-metric", "desc": "Cyclomatic complexity exceeds the threshold",
+              "standard": "CodeLens metric thresholds", "metric": "cyclomatic_complexity", "value": 29, "limit": 15,
+              "func": "grow", "status": "worsened", "baseline": True, "tool": "CodeLens"}
+
+    def names(self, text):
+        return [n for n in ("is-cert", "is-pep", "is-metric", "gone-cert", "gone-pep") if n in text]
+
+    def test_filter_by_standard_and_by_cwe(self):
+        gone = [{**self.CERT, "msg": "gone-cert", "status": "resolved"}, {**self.PEP, "msg": "gone-pep", "status": "resolved"}]
+        out = self.run_js([self.CERT, self.PEP], gone, "[page().all('option').map(o => o.text()), "
+                          "(st.anf.std = 'PEP 8', page().text()), (st.anf.std = 'all', st.anf.cwe = 'CWE-88', page().text()), "
+                          "(st.anf.cwe = 'CWE-1', page().text())]")
+        for option in ("All standards", "PEP 8", "SEI CERT C", "All CWEs", "CWE-78", "CWE-88"):
+            self.assertIn(option, out[0])
+        self.assertEqual(self.names(out[1]), ["is-pep", "gone-pep"])
+        self.assertEqual(self.names(out[2]), ["is-cert", "gone-cert"])
+        self.assertEqual(len(self.names(out[3])), 4)  # a filter for something that is gone after an update is dropped
+
+    def test_group_by_standard_and_by_cwe(self):
+        heads = "page().all('h4').map(h => h.text())"
+        out = self.run_js([self.CERT, self.PEP], expr=f"[{heads}, (st.anf.group = 'standard', {heads}), page().text(), "
+                                                      f"(st.anf.group = 'cwe', {heads})]")
+        self.assertEqual(out[0], ["/src/a.c"])
+        self.assertEqual(out[1], ["PEP 8", "SEI CERT C"])
+        self.assertIn("/src/a.c, line 8", out[2])
+        self.assertEqual(out[3], ["CWE-78", "CWE-88", "(no CWE)"])
+
+    def test_no_standard_or_cwe_controls_without_that_metadata(self):
+        out = self.run_js([{"line": 2, "msg": "m"}], expr="page().text()")
+        for word in ("standards", "CWE", "Group by"):
+            self.assertNotIn(word, out)
+
+    def test_where_to_look_first_puts_worsened_and_metric_breaches_above_unchanged(self):
+        old = {**self.CERT, "status": "unchanged", "path": "/src/old.c"}
+        look = ("(() => { D.files.push({...D.files[0], path: '/src/old.c'}, {...D.files[0], path: '/src/new.c'}); "
+                "const t = over(); return t.slice(t.indexOf('Where to look first')).split('/src/').slice(1, 3); })()")
+        first, second = self.run_js([old, self.METRIC, {**self.PEP, "path": "/src/new.c"}], expr=look)
+        self.assertTrue(first.startswith("a.c"), first)
+        self.assertIn("1 worsened finding", first)
+        self.assertIn("1 metric limit exceeded", first)
+        self.assertTrue(second.startswith("new.c"), second)
+        ranked = self.run_js([old], expr=look)
+        self.assertNotIn("old.c", "".join(ranked))
+
+    def suggestions(self, *findings, setup=""):
+        return self.run_js(list(findings), expr="sugAll().filter(s => s.kind === 'metric')", setup=setup)
+
+    def test_a_worsened_metric_in_a_changed_function_is_suggested_on_its_first_changed_line(self):
+        got, = self.suggestions(self.METRIC)
+        self.assertEqual((got["path"], got["line"]), ("/src/a.c", 2))
+        self.assertIn("grow(): Cyclomatic complexity exceeds the threshold", got["text"])
+        self.assertIn("29, the limit is 15", got["text"])
+        ids = {s["id"] for s in self.suggestions(self.METRIC, {**self.METRIC, "metric": "cognitive_complexity"})}
+        self.assertEqual(len(ids), 2)
+
+    def test_other_metric_findings_are_not_suggested(self):
+        self.assertEqual(self.suggestions(
+            {**self.METRIC, "status": "unchanged"}, {**self.METRIC, "status": "new"},
+            {**self.METRIC, "line": 6, "end": 9},              # the function did not change
+            {**self.METRIC, "func": None}, self.CERT), [])     # a file metric, and not a metric
+
+    def test_a_function_is_not_suggested_twice_for_its_complexity(self):
+        stats = "D.stats = {complexity: {'/src/a.c': {top: [{name: 'grow', cc: 29, was: 21}, {name: 'other', cc: 20, was: 16}]}}};"
+        kinds = "sugAll().filter(s => /complex/i.test(s.text)).map(s => [s.kind, s.text.split('(')[0]])"
+        self.assertEqual(sorted(self.run_js([self.METRIC], expr=kinds, setup=stats)), [["complexity", "other"], ["metric", "grow"]])
+
+    def test_risky_areas_mark_top_25_weaknesses(self):
+        risky = "riskyFiles().map(r => r.why)"
+        self.assertEqual(self.run_js([self.CERT], expr=risky), [["security weakness (CWE-78)"]])
+        self.assertEqual(self.run_js([{**self.CERT, "status": "unchanged"}], expr=risky), [])
+        self.assertEqual(self.run_js([{**self.CERT, "cwe": ["CWE-88"]}], expr=risky), [])
+
+    def test_new_data_refreshes_suggestions_and_risky_areas(self):
+        out = self.run_js([], expr="[before, sugAll().filter(s => s.kind === 'metric').length + riskyFiles().length]", setup="""
+fillSelects = () => {}; render = () => {};
+const before = sugAll().filter(s => s.kind === 'metric').length + riskyFiles().length;
+setData({...D, analysis: {...D.analysis, findings: [%s]}});""" % json.dumps(
+            {**self.METRIC, "cwe": ["CWE-78"], "path": "/src/a.c", "iter": 1, "sev": "warning"}))
+        self.assertEqual(out, [0, 2])
+
+    def test_codelens_runs_are_shown_with_the_build(self):
+        out = self.run_js([], expr="page().text()",
+                          setup="D.analysis.builds[0].codelens = ['CodeLens 9.8.7 (c), compared with origin/main'];")
+        self.assertIn("CodeLens 9.8.7 (c), compared with origin/main", out)
 
 
 class ReportWording(unittest.TestCase):

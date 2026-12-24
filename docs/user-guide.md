@@ -113,6 +113,7 @@ The viewer follows your operating system's light or dark preference until you ch
 The **Analysis** tab combines CI pipeline results (build logs, SARIF, cppcheck XML, GCC/MSVC/IAR text, C-STAT diff reports, GitLab Code Quality, GitHub Check Run annotations) with local checks (`pr_pull` built-in C/Python/Markdown rules, built-in `cstdcheck`, and optional `ruff`, `mypy`/`pyright`/`ty`, `pymarkdownlnt`/`markdownlint-cli2`, `cppcheck`, `flawfinder`, and `lizard`):
 
 - Filter by **Commit / Version / Iteration**, free-text search (file, rule ID, or message), **Only lines changed by this PR/MR**, and **Only files in this PR/MR**.
+- When a report names standards or CWE ids, filter by either, and **Group by** file, standard or CWE.
 - Adjust global **Placement** (`on changed lines`, `on all lines`, `nowhere`), **Severity**, **Category**, and **Status** (`New in this PR/MR`, `New and changed`, `Worsened`, `All findings`) from the **Analysis** menu in the header.
 - In `--serve` mode, when `.c` or `.h` files are present, click **C standards** in the header or **Run C standards check** on the Analysis tab to trigger `cstdcheck` on demand.
 - SARIF findings also show what the report says about the rule, when it says it: short description, standard, CWE ids, the function, a **Rule help** link, and any further locations.
@@ -127,6 +128,7 @@ The **Analysis** tab combines CI pipeline results (build logs, SARIF, cppcheck X
 The **Suggestions** tab offers offline, rule-based review prompts (nothing is sent to any external or AI service):
 
 - **Added-line checks:** `TODO`/`FIXME` markers, hard-coded URLs or IP addresses, commented-out code, debug output (`printf`, `print`), and dynamic allocation (`malloc`/`calloc`/`realloc`) in C.
+- **Report checks:** CodeLens metrics that got worse in a function this PR/MR changed.
 - **File checks:** Formatting-only changes, complex functions (cyclomatic complexity ≥ 15 that got worse), heavily reworked files, and changed public declarations in C/C++ headers.
 - **PR/MR checks:** Open threads whose referenced lines have not changed since they were raised, code changes with no test files modified, and very large diffs (> 1,000 lines).
 
@@ -261,6 +263,101 @@ Example `.pr_pull.json`:
 - Set `"pipelines"` / `"workflows"` or `"steps"` / `"jobs"` to `null` for all, a list of regex patterns to filter, or `[]` to disable.
 - Supported `parser` values: `"auto"`, `"sarif"`, `"cppcheck"`, `"text"`, `"cstat"`, `"codequality"`.
 - **GitLab note:** Job logs read at most the last 4 MB (via HTTP `Range`) and only failed/warning jobs are downloaded by default unless `"jobs"` or `--analysis-step` is set. GitLab's `artifacts:reports:codequality` files are not exposed on the archive API unless also listed in `artifacts:paths` in `.gitlab-ci.yml`.
+
+### Using CodeLens with pr_pull
+
+[CodeLens](https://github.com/markbac/codelens) checks C, C++ and Python in the pipeline. `pr_pull` never runs it; it reads the SARIF file that CodeLens writes, as a build artifact. No `.pr_pull.json` is needed when the artifact is called `codelens-sarif` (on GitLab, when the job name contains `codelens`).
+
+`codelens compare --sarif` compares with the target branch, so each finding is marked new, worsened, unchanged or resolved. This needs a CodeLens version later than 0.30.0. CodeLens is not on PyPI, so install it from its repository, and replace `<ref>` with the tag or commit you want to use.
+
+**GitHub Actions**
+
+```yaml
+on: pull_request
+jobs:
+  codelens:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install "git+https://github.com/markbac/codelens@<ref>"
+      - run: codelens compare --config config.yaml --base-ref origin/${{ github.base_ref }} --sarif codelens.sarif
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: codelens-sarif
+          path: codelens.sarif
+```
+
+With the CodeLens action instead, pass `--sarif` yourself. The action runs `codelens analyze`, which marks findings only when `baseline` is set and never lists resolved ones. Its `upload-sarif` input is for GitHub code scanning, which `pr_pull` does not read.
+
+```yaml
+      - uses: markbac/codelens@<ref>
+        with:
+          baseline: baseline.json
+          extra-args: "--sarif codelens.sarif"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: codelens-sarif
+          path: codelens.sarif
+```
+
+The action also writes check annotations. When the SARIF file has the same finding (file, line and rule), only the one from the file is shown.
+
+**GitLab CI**
+
+```yaml
+codelens:
+  image: python:3.12
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  variables:
+    GIT_DEPTH: "0"
+  script:
+    - pip install "git+https://github.com/markbac/codelens@<ref>"
+    - git fetch origin "+refs/heads/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:refs/remotes/origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+    - codelens compare --config config.yaml --base-ref "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" --sarif codelens.sarif
+  artifacts:
+    when: always
+    paths:
+      - codelens.sarif
+```
+
+If you extend the CodeLens template (`ci/gitlab/codelens.gitlab-ci.yml`), list the SARIF file under `artifacts:paths` as above. The template on its own only publishes a Code Quality report, which GitLab does not offer for download.
+
+**Azure DevOps**
+
+```yaml
+steps:
+  - checkout: self
+    fetchDepth: 0
+  - bash: |
+      pip install "git+https://github.com/markbac/codelens@<ref>"
+      codelens compare --config config.yaml --base-ref "origin/${SYSTEM_PULLREQUEST_TARGETBRANCH#refs/heads/}" --sarif codelens.sarif
+    displayName: CodeLens
+  - task: PublishBuildArtifacts@1
+    condition: always()
+    inputs:
+      pathToPublish: codelens.sarif
+      artifactName: codelens-sarif
+```
+
+For other artifact names, add a rule to the provider's section of `.pr_pull.json`:
+
+```json
+{"github": {"artifacts": [{"name": "quality-.*", "parser": "sarif"}]}}
+```
+
+In the viewer:
+
+- The Analysis page names the CodeLens version, languages and reference under the build. `--analysis-info` lists the same (it downloads the matching artifacts to do so).
+- Findings can be filtered and grouped by standard and by CWE.
+- **Where to look first** counts worsened findings and exceeded metric limits.
+- **Suggestions** offers a comment for each metric that got worse in a function this PR/MR changed.
+- **Risky areas** marks files with new findings in the 2024 CWE Top 25.
 
 ### `"local"` section reference
 
