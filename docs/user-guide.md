@@ -268,7 +268,7 @@ Example `.pr_pull.json`:
 
 [CodeLens](https://github.com/markbac/codelens) checks C, C++ and Python in the pipeline. `pr_pull` never runs it; it reads the SARIF file that CodeLens writes, as a build artifact. No `.pr_pull.json` is needed when the artifact is called `codelens-sarif` (on GitLab, when the job name contains `codelens`).
 
-`codelens compare --sarif` compares with the target branch, so each finding is marked new, worsened, unchanged or resolved. This needs CodeLens 0.31.0 or later. CodeLens is not on PyPI, so the steps install a release tag from its repository.
+`codelens compare --sarif` compares with the target branch, so each finding is marked new, worsened, unchanged or resolved. This needs CodeLens 0.31.0 or later, and 0.32.0 for C++. CodeLens is not on PyPI, so the steps install a release tag from its repository.
 
 **GitHub Actions**
 
@@ -282,7 +282,7 @@ jobs:
         with: { fetch-depth: 0 }
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
-      - run: pip install "git+https://github.com/markbac/codelens@v0.31.0"
+      - run: pip install "git+https://github.com/markbac/codelens@v0.32.0"
       - run: codelens compare --config config.yaml --base-ref origin/${{ github.base_ref }} --sarif codelens.sarif
       - uses: actions/upload-artifact@v4
         if: always()
@@ -294,7 +294,7 @@ jobs:
 With the CodeLens action instead, pass `--sarif` yourself. The action runs `codelens analyze`, which marks findings only when `baseline` is set and never lists resolved ones. Its `upload-sarif` input is for GitHub code scanning, which `pr_pull` does not read.
 
 ```yaml
-      - uses: markbac/codelens@v0.31.0
+      - uses: markbac/codelens@v0.32.0
         with:
           baseline: baseline.json
           extra-args: "--sarif codelens.sarif"
@@ -317,7 +317,7 @@ codelens:
   variables:
     GIT_DEPTH: "0"
   script:
-    - pip install "git+https://github.com/markbac/codelens@v0.31.0"
+    - pip install "git+https://github.com/markbac/codelens@v0.32.0"
     - git fetch origin "+refs/heads/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:refs/remotes/origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
     - codelens compare --config config.yaml --base-ref "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" --sarif codelens.sarif
   artifacts:
@@ -335,7 +335,7 @@ steps:
   - checkout: self
     fetchDepth: 0
   - bash: |
-      pip install "git+https://github.com/markbac/codelens@v0.31.0"
+      pip install "git+https://github.com/markbac/codelens@v0.32.0"
       codelens compare --config config.yaml --base-ref "origin/${SYSTEM_PULLREQUEST_TARGETBRANCH#refs/heads/}" --sarif codelens.sarif
     displayName: CodeLens
   - task: PublishBuildArtifacts@1
