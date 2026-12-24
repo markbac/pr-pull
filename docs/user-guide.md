@@ -113,8 +113,10 @@ The viewer follows your operating system's light or dark preference until you ch
 The **Analysis** tab combines CI pipeline results (build logs, SARIF, cppcheck XML, GCC/MSVC/IAR text, C-STAT diff reports, GitLab Code Quality, GitHub Check Run annotations) with local checks (`pr_pull` built-in C/Python/Markdown rules, built-in `cstdcheck`, and optional `ruff`, `mypy`/`pyright`/`ty`, `pymarkdownlnt`/`markdownlint-cli2`, `cppcheck`, `flawfinder`, and `lizard`):
 
 - Filter by **Commit / Version / Iteration**, free-text search (file, rule ID, or message), **Only lines changed by this PR/MR**, and **Only files in this PR/MR**.
-- Adjust global **Placement** (`on changed lines`, `on all lines`, `nowhere`), **Severity**, **Category**, and **Status** (`New in this PR/MR`, `New and changed`, `All findings`) from the **Analysis** menu in the header.
+- Adjust global **Placement** (`on changed lines`, `on all lines`, `nowhere`), **Severity**, **Category**, and **Status** (`New in this PR/MR`, `New and changed`, `Worsened`, `All findings`) from the **Analysis** menu in the header.
 - In `--serve` mode, when `.c` or `.h` files are present, click **C standards** in the header or **Run C standards check** on the Analysis tab to trigger `cstdcheck` on demand.
+- SARIF findings also show what the report says about the rule, when it says it: short description, standard, CWE ids, the function, a **Rule help** link, and any further locations.
+- When a SARIF report compares with a baseline (`baselineState`), that decides what this PR/MR introduced, not the changed lines: `new` -> **new**, `updated` -> **worsened**, `unchanged` -> **unchanged**. **Only lines changed by this PR/MR** then reads **Only findings introduced by this PR/MR**. `absent` findings are listed per file under **Resolved by this PR/MR** and are not counted as findings. The overview, the review summary and `summary.md` give the three counts.
 - Findings that include a recommended fix display a **Suggestion:** line directly inside the card.
 - Click **Go to code** to jump straight to the highlighted line in the diff, or **Comment** to pre-fill a draft comment citing the rule, message, and any **Suggestion:** wording.
 
@@ -145,7 +147,7 @@ Press `/` (or click **Search** in the sidebar) to search across the PR/MR's file
 ### About view and in-app help
 
 - **About** (at the bottom of the page list on the left): Shows the `pr_pull` version and date, Python runtime version, provider and repository, UTC snapshot pull time, active config sources (pipeline analysis, local checks, `cstdcheck`), every built-in and optional external analyser with its status (`ran`, `installed`, or `not installed`), detected version, and licence (noting that GPL tools run as separate programs only), plus links to this guide and the architecture doc.
-- **In-app help (`?`):** Click `?` (or press `?`) to open a quick-reference panel covering keyboard shortcuts, every viewer page, diff and analysis filters, severity badges (`High`, `Medium`, `Low`) and finding statuses (`new`, `changed`, `unchanged`), drafting/posting flow, and Watch server. Press `Esc` or click `×` to close it.
+- **In-app help (`?`):** Click `?` (or press `?`) to open a quick-reference panel covering keyboard shortcuts, every viewer page, diff and analysis filters, severity badges (`High`, `Medium`, `Low`) and finding statuses (`new`, `changed`, `unchanged`, `worsened`, `resolved`), drafting/posting flow, and Watch server. Press `Esc` or click `×` to close it.
 
 ### Drafting and posting comments
 
@@ -325,6 +327,7 @@ When a PR/MR touches `.c`, `.h`, `.cc`, `.cpp`, or `.hpp` files, `pr_pull` layer
      - *Programming practices:* `define-type`, `bool-literal`, `union-use`, `goto-use`, `do-while`, `magic-number`, `file-scope-data`, `non-static-function`, `assign-condition`, `chained-assignment`, `embedded-assignment`, `parentheses`, `ternary-parentheses`, `multiple-returns`, `pointer-check`
 6. **CI parser severity mapping:**
    - **C-STAT diff report (`cstat`):** `high` -> **High**, `medium` -> **Medium**, `low` -> **Low** (retaining `new` / `changed` / `unchanged` status).
+   - **SARIF (`sarif`):** `error` -> **High**, `warning` -> **Medium**, `note` / `none` -> **Low**.
    - **Compiler/log text parser (`text`):** Accepts GCC (`file.c:12:5: warning: msg [rule]`), MSVC (`file.c(12,5): warning C4100: msg`), and IAR (`file.c(12) : Warning[Pe177]: msg`) lines. `fatal error` / `error` -> **High**, `warning` -> **Medium**, and `note` / `info` / `style` / `performance` / `portability` -> **Low**.
 7. **Rule-based C suggestions:** The **Suggestions** tab also highlights dynamic allocation (`malloc`/`calloc`/`realloc`), debug output (`printf`/`puts`/`OutputDebugString`), formatting-only changes, complex functions, and changed public declarations in `.h`/`.hpp` headers.
 

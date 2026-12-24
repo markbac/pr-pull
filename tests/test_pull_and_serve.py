@@ -1,3 +1,4 @@
+import contextlib
 import json
 import tempfile
 import threading
@@ -6,9 +7,10 @@ import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 from pr_pull import server
-from pr_pull.analysis import collect
+from pr_pull.analysis import collect, finding
 from pr_pull.api import parse_target
 from pr_pull.insight import with_local
 from pr_pull.pull import pull
@@ -69,6 +71,31 @@ class PullAgainstFakeServer(unittest.TestCase):
         write_html(self.out, self.bundle["pr"], self.bundle["iterations"], self.bundle["entries"],
                    self.bundle["history"], self.bundle["views"], "Proj/Repo")
         self.assertTrue((self.out / "review.html").exists())
+
+
+class BaselineStates(unittest.TestCase):
+    def collect(self, *found):
+        class Provider:
+            name = "ado"
+            soft_auth = staticmethod(contextlib.nullcontext)
+            list_builds = staticmethod(lambda *a: [{"id": 1, "number": "1", "iter": 1, "status": "completed",
+                                                    "result": "succeeded", "pipeline": "CI", "url": ""}])
+            build_findings = staticmethod(lambda *a: list(found))
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("pr_pull.providers.as_provider", lambda p: p):
+            return collect(Provider(), {}, 5, [], [{"path": "/a.c"}], analysis_opts(), Path(tmp))
+
+    def test_resolved_findings_are_kept_apart_from_the_live_ones(self):
+        same = {"raw": "a.c", "line": 3, "rule": "R", "msg": "m", "src": "s"}
+        got = self.collect(finding(**same, status="resolved", baseline=True), finding(**same, status="new", baseline=True))
+        self.assertEqual([f["status"] for f in got["findings"]], ["new"])
+        self.assertEqual([(f["path"], f["status"], f["iter"]) for f in got["resolved"]], [("/a.c", "resolved", 1)])
+        local = {**same, "path": "/a.c", "line": 4, "rule": "r"}
+        self.assertEqual(with_local(got, [local])["resolved"], got["resolved"])
+
+    def test_the_same_issue_from_a_log_and_a_report_keeps_what_the_report_adds(self):
+        same = {"raw": "a.c", "line": 3, "rule": "R", "msg": "m"}
+        got = self.collect(finding(**same, src="log"), finding(**same, src="sarif", status="worsened", baseline=True))
+        self.assertEqual([(f["src"], f.get("status")) for f in got["findings"]], [("log", "worsened")])
 
 
 class MissingBuildScope(unittest.TestCase):

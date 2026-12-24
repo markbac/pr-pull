@@ -12,7 +12,7 @@ function overview(m){
  if(D.analysis){
   const it=latestId(),fs=D.analysis.findings.filter(f=>inIter(f,it)),c=k=>fs.filter(f=>f.sev===k).length;
   const cats=new Map();fs.forEach(f=>{const k=cat(f);const e=cats.get(k)||{all:0,nw:0};e.all++;if(f.status==='new')e.nw++;cats.set(k,e)});
-  m.append(el('h3',{},'Static analysis, latest '+prov().iter),el('p',{},fs.length+' findings ('+c('error')+' high, '+c('warning')+' medium, '+c('note')+' low), '+fs.filter(f=>f.status==='new').length+' new in this '+prov().request+'. '),
+  m.append(el('h3',{},'Static analysis, latest '+prov().iter),el('p',{},fs.length+' findings ('+c('error')+' high, '+c('warning')+' medium, '+c('note')+' low), '+fs.filter(f=>f.status==='new').length+' new in this '+prov().request+'. ',baselineCounts(it)?'Compared with the baseline: '+baselineCounts(it)+'. ':''),
    cats.size?tbl(['Category','Findings','New in this '+prov().request],[...cats].sort().map(([k,e])=>el('tr',{},el('td',{},k),el('td',{},String(e.all)),el('td',{},String(e.nw))))):null,
    el('button',{onclick:()=>{st.file=-3;render()}},'Open the Analysis page'));
  }

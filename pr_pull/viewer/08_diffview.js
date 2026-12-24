@@ -8,7 +8,7 @@ function diffView(f,a,b){
  const dEnd=d=>d.endLine||d.line;
  const fnd=D.analysis&&st.an!=='off'?findingsFor(f.path,st.to).filter(sevOk):[];
  const focus=st.focus;st.focus=null;
- const fHit=(r,fd)=>!!(r.r&&r.r.b===fd.line&&(st.an==='all'||r.r.t==='+'));
+ const fHit=(r,fd)=>!!(r.r&&r.r.b===fd.line&&(st.an==='all'||introduced(fd,()=>r.r.t==='+')));
  const numFor=(r,t)=>t.side==='left'?(r.l&&r.l.a):(r.r&&r.r.b);
  const hits=(r,t)=>{const n=numFor(r,t);return n!=null&&n>=t.line&&n<=endOf(t)};
  const changed=r=>st.split?r.l!==r.r:r.l.t!==' ';

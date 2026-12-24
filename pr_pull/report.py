@@ -113,6 +113,12 @@ def render(pr, files, views, iterations, analysis=None, provider="ado", about=No
         located = [f for f in analysis["findings"] if f["path"]]
         out.append(f"{len(analysis['findings'])} findings, {len(located)} in files changed by this {meta['request']}.")
         out.append("")
+        latest = max((b["iter"] for b in analysis["builds"] if b["iter"] is not None), default=None)
+        compared = [f["status"] for f in analysis["findings"] + analysis.get("resolved", [])
+                    if f.get("baseline") and f["iter"] == latest]
+        if compared:
+            counts = ", ".join(f"{compared.count(s)} {s}" for s in ("new", "worsened", "resolved"))
+            out += [f"Compared with the baseline ({it_word} {latest}): {counts}.", ""]
         for f in sorted(located, key=lambda x: (x["path"], x["line"] or 0))[:300]:
             rule = f" [{f['rule']}]" if f["rule"] else ""
             out.append(f"- `{f['path']}:{f['line'] or '?'}` {f['sev']}{rule}: {f['msg']} "
