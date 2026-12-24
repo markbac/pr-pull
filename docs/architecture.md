@@ -80,7 +80,7 @@ flowchart TB
 | `pr_pull/providers/__init__.py` | URL host detection (`provider_class_for`, `open_provider`, `target_info`, `normalize_repo_url`, `set_provider_pat`). |
 | `pr_pull/providers/ado.py` | Azure DevOps Server REST API client and `AdoProvider` (iterations, change tracking IDs, 6 thread statuses, separate read/write PATs, timeline warnings & build artifacts). |
 | `pr_pull/providers/gitlab.py` | GitLab REST API v4 client and `GitLabProvider` (MR diff versions, `straight=true` version compares, approvals, discussions & diff position mapping, pipelines/jobs/traces/artifacts, `glab` token fallback). |
-| `pr_pull/providers/github.py` | GitHub REST + GraphQL client and `GitHubProvider` (commits as iterations, paginated `pulls/{n}/files`, review threads + GraphQL resolve/unresolve, issue comments, Actions runs/artifacts + Check Run annotations, `gh` token fallback). |
+| `pr_pull/providers/github.py` | GitHub REST + GraphQL client and `GitHubProvider` (pushes as iterations, pieced together from force-push events and workflow runs, paginated `pulls/{n}/files`, review threads + GraphQL resolve/unresolve, issue comments, Actions runs/artifacts + Check Run annotations, `gh` token fallback). |
 | `pr_pull/api.py` | Backwards-compatible re-export shim for legacy Azure DevOps helper imports. |
 
 ### Core processing
@@ -134,12 +134,12 @@ Each provider implements the `Provider` ABC (`pr_pull/providers/base.py`) and tr
 | Concept | Azure DevOps Server | GitLab (`gitlab.com`) | GitHub (`github.com`) |
 | --- | --- | --- | --- |
 | Request term | PR (`Pull request`) | MR (`Merge request`) | PR (`Pull request`) |
-| Iteration model | Push iterations (`iteration`) | MR diff versions (`version`), reversed to oldest-first | PR commits (`commit`), up to API limit of 250 |
+| Iteration model | Push iterations (`iteration`) | MR diff versions (`version`), reversed to oldest-first | Pushes (`iteration`) from force-push events and `pull_request` workflow runs, else one per commit (API limit of 250) |
 | Reviewer signal | Reviewers & votes | Approvals & reviewers | Reviews & requested reviewers |
 | Open thread status | `active` (6 statuses supported) | `unresolved` (`resolved` / `unresolved`; non-resolvable notes are `comment`) | `unresolved` (`resolved` / `unresolved`; issue comments are `comment`) |
 | Thread resolution API | `PATCH` thread status | `PUT` discussion `{resolved: bool}` | GraphQL `resolveReviewThread` / `unresolveReviewThread` |
 | Inline positioning | Path + line/offset + `tracking_id` | Diff `position` (`base_sha`/`start_sha`/`head_sha`, `old_line`/`new_line`, `line_range`) | `commit_id` + `path` + `line`/`start_line` (`side: RIGHT`), with file-level fallback outside diff hunks |
-| CI & static analysis | Build timeline warnings + zip artifacts | Pipelines → jobs (failed logs via `Range` tail + zip artifacts / Code Quality JSON) | Workflow runs (newest 20 commits) → artifacts + Check Run annotations |
+| CI & static analysis | Build timeline warnings + zip artifacts | Pipelines → jobs (failed logs via `Range` tail + zip artifacts / Code Quality JSON) | Workflow runs (newest 20 iterations) → artifacts + Check Run annotations |
 | Auth priority | `ADO_PAT` → saved PAT → prompt (optional separate `ADO_PAT_WRITE`) | `GITLAB_TOKEN` → `glab` CLI → saved token → prompt | `GITHUB_TOKEN` → `gh auth token` → saved token → prompt |
 
 ## Key data flows
@@ -191,7 +191,7 @@ CLI flags `--analysis-step` and `--analysis-artifact` override the corresponding
 ### Local `--serve` watch and refresh cycle
 
 1. Every 60 seconds (and when the browser tab regains visibility), `03_live.js` sends `POST /api/changes` with header `X-Token`.
-2. `server.py` compares current upstream iterations, threads, PR status, and reviewer votes against the in-memory bundle and returns short human-readable change phrases (e.g. `"1 new push (commit 3)"`, `"2 new replies"`, `"MR is now merged"`).
+2. `server.py` compares current upstream iterations, threads, PR status, and reviewer votes against the in-memory bundle and returns short human-readable change phrases (e.g. `"1 new push (iteration 3)"`, `"2 new replies"`, `"MR is now merged"`).
 3. When the user clicks **Pull now** or **Pull updates** (`POST /api/refresh`):
    - If the iteration signature `[(id, commit), ...]` changed, a full `pull()` runs to fetch new file versions and diffs.
    - Otherwise, only threads, PR metadata/votes, and builds are refreshed in place.
@@ -222,6 +222,7 @@ python -m unittest discover -s tests -t .
 | `tests/test_pull_and_serve.py` | End-to-end ADO pull, static analysis, viewer, `--serve` security/watch/post, and missing Build (Read) handling. |
 | `tests/test_gitlab.py` | End-to-end GitLab URL parsing, pull, approvals, discussions (including non-resolvable `individual_note`), `Range` trace tails, path traversal, collapsed diffs, `--html`, `--serve` watch/push/post, and `--post`. |
 | `tests/test_github.py` | End-to-end GitHub URL parsing, pull, reviews, GraphQL thread resolve/unresolve, Check Run annotations, Actions artifacts, force-push safety, rate limits, build cap, `--html`, `--serve` watch/push/post, and `--post`. |
+| `tests/test_github_pushes.py` | GitHub iterations as pushes: CI runs, force-push events, garbage-collected heads, the commit fallback, comment mapping and drafts on replaced pushes. |
 | `tests/test_providers.py` | Common-model generic provider flow and static boundary check ensuring no ADO fields or URLs leak outside `ado.py`. |
 | `tests/test_viewer.py` | Viewer assembly, `</script>` escaping, `node --check` syntax validation, Node-executed JS tests for ADO/GitLab/GitHub wording/statuses/URLs/summaries, and WCAG AA contrast validation for light and dark themes. |
 | `tests/test_codelens.py`, `codelens_fixture.py` | End to end on all three providers: CodeLens SARIF for C, C++ and Python as an artifact, through pull, `summary.md`, `--analysis-info`, the offline page and `--serve`. |

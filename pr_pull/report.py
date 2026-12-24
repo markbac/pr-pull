@@ -80,7 +80,9 @@ def render(pr, files, views, iterations, analysis=None, provider="ado", about=No
     for it in iterations:
         commit = (it.get("commit") or "")[:8]
         out.append(f"- {it['id']}: {it.get('created', '')} `{commit}` "
-                   f"{(it.get('description') or '').strip()}".rstrip())
+                   f"{(it.get('description') or '').strip()}".rstrip()
+                   + (f" [{it['found']}]" if it.get("found") else "")
+                   + (" (no longer available on GitHub)" if it.get("missing") else ""))
 
     by_file = {}
     for t in views:

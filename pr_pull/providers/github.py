@@ -61,6 +61,26 @@ _HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 _COMMIT_API_LIMIT = 250
 _COMPARE_FILES_LIMIT = 300
 _BUILD_COMMIT_LIMIT = 20
+_RUNS_LIMIT = 1000
+
+_FORCE_PUSHES_QUERY = """
+query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      timelineItems(first: 100, after: $cursor, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT]) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          ... on HeadRefForcePushedEvent {
+            createdAt
+            beforeCommit { oid committedDate }
+            afterCommit { oid }
+          }
+        }
+      }
+    }
+  }
+}
+"""
 
 _THREADS_QUERY = """
 query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
@@ -469,6 +489,22 @@ def _adapt_pr(raw, reviews=None):
     )
 
 
+def _commit_info(c):
+    """(first line of the message, commit date) of a commit as the REST API gives it."""
+    info = c.get("commit") or {}
+    author = info.get("committer") or info.get("author") or {}
+    return ((info.get("message") or "").splitlines() or [""])[0], author.get("date", "")
+
+
+def _same_content(a, b):
+    """Whether two file entries leave the same content behind (a missing blob SHA counts as different)."""
+    if not a:
+        return False
+    if a.get("status") == "removed" or b.get("status") == "removed":
+        return a.get("status") == b.get("status")
+    return bool(a.get("sha")) and a["sha"] == b.get("sha")
+
+
 def _adapt_file(f):
     path = "/" + (f.get("filename") or "").lstrip("/")
     change = _FILE_STATUS.get(f.get("status", "modified"), "edit")
@@ -570,6 +606,10 @@ class GitHubProvider(Provider):
         self._merge_base = ""
         self._commits = {}         # iter_id -> commit_sha
         self._commit_to_iter = {}  # commit_sha -> iter_id
+        self._current = set()      # commit SHAs in the PR now (not lost to a force-push)
+        self._missing = set()      # iter_ids whose head GitHub no longer has
+        self._compares = {}        # (merge_base, commit_sha) -> compare response
+        self._fallback_noted = False
         self._patches = {}         # commit_sha -> {rel_path: patch_text}
         self._gql_threads = {}     # root_comment_id -> {node_id, resolved, outdated}
         self._build_meta = {}      # build_id -> {"kind": "workflow"|"checks", ...}
@@ -596,8 +636,11 @@ class GitHubProvider(Provider):
     def get_pr(self, pr_id):
         raw = self.api.json(f"pulls/{pr_id}")
         self._raw_pr = raw
+        was = self._base_sha, self._head_sha
         self._base_sha = (raw.get("base") or {}).get("sha") or ""
         self._head_sha = (raw.get("head") or {}).get("sha") or ""
+        if was != (self._base_sha, self._head_sha):
+            self._merge_base = ""
         reviews = []
         try:
             with self.soft_auth():
@@ -621,30 +664,124 @@ class GitHubProvider(Provider):
         self._merge_base = self._base_sha
         return self._merge_base
 
+    def _force_pushes(self, pr_id):
+        """The PR's force-push events, or None when they cannot be read."""
+        out, cursor = [], None
+        while True:
+            try:
+                data = self.api.graphql(_FORCE_PUSHES_QUERY, {
+                    "owner": self.api.owner, "repo": self.api.repo, "number": pr_id, "cursor": cursor,
+                })
+            except (PostError, SystemExit):
+                return None
+            items = ((data.get("repository") or {}).get("pullRequest") or {}).get("timelineItems") or {}
+            out += items.get("nodes") or []
+            page = items.get("pageInfo") or {}
+            if not page.get("hasNextPage") or not page.get("endCursor"):
+                return out
+            cursor = page["endCursor"]
+
+    def _pull_request_runs(self):
+        """Workflow runs this PR's pushes started, or None when they cannot be read."""
+        pr = self._raw_pr or {}
+        head = pr.get("head") or {}
+        opened, closed = pr.get("created_at") or "", pr.get("closed_at") or ""
+        try:
+            with self.soft_auth():
+                runs = self.api.paginate("actions/runs", items_key="workflow_runs", max_items=_RUNS_LIMIT,
+                                         event="pull_request", branch=head.get("ref") or "", created=f">={opened}")
+        except (AuthError, SystemExit):
+            return None
+        repo = (head.get("repo") or {}).get("full_name")
+        # Another PR may have used the same branch name, from a fork or before or after this one.
+        return [r for r in runs if (r.get("head_repository") or {}).get("full_name") == repo
+                and r["created_at"] >= opened and (not closed or r["created_at"] <= closed)]
+
+    def _pushed_heads(self, pr_id):
+        """{head SHA: (time, how it was found)} for the pushes GitHub has a trace of, oldest first."""
+        events, runs = self._force_pushes(pr_id), self._pull_request_runs()
+        marks = [(r["created_at"], 2, r["head_sha"], "CI run", r["created_at"]) for r in runs or []]
+        for e in events or []:
+            before, after = e.get("beforeCommit") or {}, e.get("afterCommit") or {}
+            marks.append((e["createdAt"], 0, before.get("oid"), "force-push", before.get("committedDate") or ""))
+            marks.append((e["createdAt"], 1, after.get("oid"), "force-push", e["createdAt"]))
+        heads = {}
+        for _, _, sha, found, when in sorted(marks, key=lambda m: m[:2]):
+            if sha:
+                heads.setdefault(sha, (when, found))
+        return heads
+
     def list_iterations(self, pr_id):
+        """One iteration per pushed head. GitHub has no list of pushes, so they are pieced together from
+        force-push events and CI runs; commits after the last known push are listed one by one."""
+        if self._raw_pr is None:
+            self.get_pr(pr_id)
         merge_base = self._resolve_merge_base(pr_id)
         raw_commits = self.api.paginate(f"pulls/{pr_id}/commits")
         if len(raw_commits) >= _COMMIT_API_LIMIT:
             print(f"  note: GitHub returned {len(raw_commits)} commits (the API limit); "
                   "later commits may not be listed as iterations", file=sys.stderr)
-        self._commits = {}
-        self._commit_to_iter = {}
+        current = {c["sha"]: c for c in raw_commits}
+        order = list(current)
+        head = self._head_sha if len(order) >= _COMMIT_API_LIMIT else (order or [""])[-1]
+        heads = self._pushed_heads(pr_id)
+        last_known = max((i for i, sha in enumerate(order) if sha in heads), default=-1)
+        for sha in order[last_known + 1:]:
+            heads[sha] = (_commit_info(current[sha])[1], "commit")
+        if head:     # always last, also when a force-push went back to an earlier head
+            heads[head] = heads.pop(head, ("", "commit"))
+        if raw_commits and last_known < 0 and not self._fallback_noted:
+            self._fallback_noted = True
+            print("  note: no pushes found from CI runs or force-push events; "
+                  "each commit is listed as an iteration", file=sys.stderr)
+
+        self._commits, self._commit_to_iter, self._current, self._missing = {}, {}, {*order, head}, set()
         out = []
-        for idx, c in enumerate(raw_commits, start=1):
-            sha = c["sha"]
-            info = c.get("commit") or {}
-            author = info.get("committer") or info.get("author") or {}
-            msg = (info.get("message") or "").splitlines()[0] if info.get("message") else ""
+        for idx, (sha, (when, found)) in enumerate(heads.items(), start=1):
+            if sha in current:
+                commits = raw_commits[:order.index(sha) + 1]
+            else:
+                comp = self._compare_with_base(pr_id, sha)
+                commits = (comp or {}).get("commits") or []
+                if comp is None:
+                    self._missing.add(idx)
+            added = [c["sha"] for c in commits if c["sha"] not in self._commit_to_iter]
+            self._commit_to_iter.update(dict.fromkeys([*added, sha], idx))
             self._commits[idx] = sha
-            self._commit_to_iter[sha] = idx
+            msg, committed = _commit_info(commits[-1]) if commits else ("", "")
             out.append(make_iteration(
                 id=idx,
-                created=author.get("date", ""),
-                description=msg,
+                created=when or committed,
+                description=msg + (f" ({len(added)} commits)" if len(added) > 1 else ""),
                 base_commit=merge_base,
                 commit=sha,
+                found=found,
+                missing=idx in self._missing,
             ))
         return out
+
+    def _compare_with_base(self, pr_id, sha):
+        """GitHub's comparison of the merge base with a commit; None once the commit is gone."""
+        key = (self._resolve_merge_base(pr_id), sha)
+        if key not in self._compares:
+            comp = self.api.json(f"compare/{key[0]}...{sha}", missing_ok=True)
+            if comp is None:
+                return None
+            if len(comp.get("files") or []) >= _COMPARE_FILES_LIMIT:
+                print(f"  note: GitHub compare returned {_COMPARE_FILES_LIMIT} files (the API limit); "
+                      "changed files for this step may be incomplete", file=sys.stderr)
+            self._compares[key] = comp
+        return self._compares[key]
+
+    def _files_at(self, pr_id, sha):
+        """The files the PR changes when its head is at a commit."""
+        if sha == self._commits[max(self._commits)]:
+            # pulls/{n}/files is paginated up to 3,000 files; the compare API caps at 300.
+            files = self.api.paginate(f"pulls/{pr_id}/files")
+        else:
+            files = (self._compare_with_base(pr_id, sha) or {}).get("files") or []
+        self._record_patches(sha, files)
+        return {f["filename"]: f for f in files if f.get("filename")}
 
     def _ensure_commits(self, pr_id):
         if not self._commits:
@@ -658,28 +795,18 @@ class GitHubProvider(Provider):
     def list_changes(self, pr_id, iteration_id, compare_to=None, *, warn_skipped=False):
         self._ensure_commits(pr_id)
         cur = self._commits.get(iteration_id)
-        if not cur:
+        if not cur or iteration_id in self._missing:
             return []
+        now = self._files_at(pr_id, cur)
+        while compare_to in self._missing:
+            compare_to = compare_to - 1 or None
         if compare_to is None:
-            # For the PR's head commit, use pulls/{n}/files (paginated up to 3,000 files;
-            # compare API caps at 300 files).
-            if cur == self._head_sha or (not self._head_sha and iteration_id == max(self._commits)):
-                files = self.api.paginate(f"pulls/{pr_id}/files")
-                self._record_patches(cur, files)
-                return [_adapt_file(f) for f in files if f.get("filename")]
-            base = self._resolve_merge_base(pr_id)
-        else:
-            base = self._commits.get(compare_to)
-        if not base or base == cur:
-            return []
-        comp = self.api.json(f"compare/{base}..{cur}")
-        files = comp.get("files") or [] if isinstance(comp, dict) else []
-        if len(files) >= _COMPARE_FILES_LIMIT:
-            print(f"  note: GitHub compare returned {len(files)} files (the API limit); "
-                  "changed files for this step may be incomplete", file=sys.stderr)
-        if compare_to is None:
-            self._record_patches(cur, files)
-        return [_adapt_file(f) for f in files if f.get("filename")]
+            return [_adapt_file(f) for f in now.values()]
+        # After a force-push neither head contains the other, so compare what the PR changes at each.
+        before = self._files_at(pr_id, self._commits[compare_to])
+        changes = [_adapt_file(f) for name, f in now.items() if not _same_content(before.get(name), f)]
+        # No longer changed by the PR: reading it at this head shows whether it still exists.
+        return changes + [make_changed_file(path="/" + name, change="edit") for name in before if name not in now]
 
     def read_file(self, path, commit):
         rel = path.lstrip("/")
@@ -756,15 +883,7 @@ class GitHubProvider(Provider):
 
     def _ensure_patches(self, pr_id, commit_sha):
         if commit_sha not in self._patches:
-            if commit_sha == self._head_sha or (
-                self._commits and commit_sha == self._commits.get(max(self._commits))
-            ):
-                files = self.api.paginate(f"pulls/{pr_id}/files")
-            else:
-                base = self._resolve_merge_base(pr_id)
-                comp = self.api.json(f"compare/{base}..{commit_sha}", missing_ok=True)
-                files = (comp.get("files") or []) if isinstance(comp, dict) else []
-            self._record_patches(commit_sha, files)
+            self._files_at(pr_id, commit_sha)
         return self._patches.get(commit_sha) or {}
 
     def post_comment(self, pr_id, draft):
@@ -780,7 +899,7 @@ class GitHubProvider(Provider):
                 f"Draft on '{draft['path']}' has no commit SHA (saved by an older viewer); "
                 "re-draft it after pulling so it cannot land on the wrong commit after a force-push."
             )
-        if wanted_sha not in self._commit_to_iter:
+        if wanted_sha not in self._current:
             raise PostError(
                 f"Commit {wanted_sha[:8]} is no longer in this PR (force-pushed or rebased); "
                 "pull updates and re-draft."
@@ -849,7 +968,7 @@ class GitHubProvider(Provider):
         recent = iterations[-_BUILD_COMMIT_LIMIT:]
         if len(iterations) > _BUILD_COMMIT_LIMIT:
             print(f"  note: checking workflow runs for the newest {_BUILD_COMMIT_LIMIT} of "
-                  f"{len(iterations)} commits", file=sys.stderr)
+                  f"{len(iterations)} iterations", file=sys.stderr)
         for it in reversed(recent):
             sha = it.get("commit") or ""
             if not sha:

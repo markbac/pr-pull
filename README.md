@@ -30,7 +30,7 @@ There is no separate write token on GitHub or GitLab: the explicit confirmation 
 
 ## Provider notes
 
-- **GitHub iterations:** iterations are the PR's commits, each compared against the merge base. A force-push replaces the commit list, and comments on commits that are no longer in the PR show as outdated.
+- **GitHub iterations:** an iteration is one push, also across a force-push. GitHub has no list of pushes, so they are worked out from force-push events and `pull_request` workflow runs. Where neither exists, each commit is an iteration. The Overview and `summary.md` show how each one was found.
 - **GitLab versions:** iterations are the merge request's diff versions in chronological order. Approvals are shown in place of votes.
 
 ## Use

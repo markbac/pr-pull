@@ -125,7 +125,7 @@ class GitHubPullAndAnalysis(unittest.TestCase):
                           provider=self.prov.name)
         self.assertIn("function render()", render_page(data))
         self.assertEqual(data["provider"]["name"], "github")
-        self.assertEqual(data["provider"]["iter"], "commit")
+        self.assertEqual(data["provider"]["iter"], "iteration")
         self.assertEqual([it["sha"] for it in data["iterations"]], [SHA["c1"], SHA["c2"]])
         write_html(self.out, self.bundle["pr"], self.bundle["iterations"], self.bundle["entries"],
                    self.bundle["history"], self.bundle["views"], self.prov.repo_label,
@@ -135,8 +135,8 @@ class GitHubPullAndAnalysis(unittest.TestCase):
         summary_md = (self.out / "summary.md").read_text(encoding="utf-8")
         self.assertIn("# Pull request 5:", summary_md)
         self.assertIn("## Reviews", summary_md)
-        self.assertIn("## Commits", summary_md)
-        self.assertIn("commit 1", summary_md)
+        self.assertIn("## Iterations", summary_md)
+        self.assertIn("iteration 1", summary_md)
         raw_pr = json.loads((self.out / "pr.json").read_text(encoding="utf-8"))
         self.assertEqual(raw_pr["number"], 5)
 
@@ -207,7 +207,7 @@ class GitHubEdgeCases(unittest.TestCase):
         finally:
             mock.stop()
 
-    def test_build_lookup_caps_at_newest_20_commits(self):
+    def test_build_lookup_caps_at_newest_20_iterations(self):
         mock = MockGitHub().start()
         try:
             prov, pr_num = make_github_provider(mock)
@@ -219,7 +219,7 @@ class GitHubEdgeCases(unittest.TestCase):
             self.assertEqual(len(mock.runs_queries), 20)
             self.assertEqual(mock.runs_queries[0]["head_sha"], f"{25:040x}")
             self.assertEqual(mock.runs_queries[-1]["head_sha"], f"{6:040x}")
-            self.assertIn("newest 20 of 25 commits", err.getvalue())
+            self.assertIn("newest 20 of 25 iterations", err.getvalue())
         finally:
             mock.stop()
 
@@ -343,7 +343,7 @@ class GitHubServeAndPost(unittest.TestCase):
         self.assertEqual(code, 200)
         html_text = body.decode("utf-8")
         self.assertIn('"name": "github"', html_text)
-        self.assertIn('"iter": "commit"', html_text)
+        self.assertIn('"iter": "iteration"', html_text)
         self.assertIn('"statuses": [["resolved", "Resolved"], ["unresolved", "Unresolved"]]', html_text)
 
     def test_serve_fileat_post_graphql_resolve_and_watch_changes(self):
@@ -424,21 +424,17 @@ class GitHubServeAndPost(unittest.TestCase):
                 mock.pr["head"]["sha"] = sha3
                 mock.files[(sha3, "a.c")] = b"int x;\nint y;\nint z;\nint w;\n"
                 mock.files[(sha3, "n.py")] = mock.files[(SHA["c2"], "n.py")]
-                mock.compare[f"{SHA['c2']}..{sha3}"] = {
-                    "merge_base_commit": {"sha": SHA["c2"]},
-                    "files": [{"filename": "a.c", "status": "modified", "patch": "@@ -1,3 +1,4 @@\n int x;\n int y;\n int z;\n+int w;\n"}],
-                }
-                mock.compare[f"{SHA['base']}..{sha3}"] = {
+                mock.compare[f"{SHA['base']}...{sha3}"] = {
                     "merge_base_commit": {"sha": SHA["base"]},
                     "files": mock.pr_files,
                 }
 
                 code, chg = call("/api/changes", "POST", {})
-                self.assertEqual((code, chg["items"]), (200, ["1 new push (commit 3)"]))
+                self.assertEqual((code, chg["items"]), (200, ["1 new push (iteration 3)"]))
 
                 code, ref = call("/api/refresh", "POST", {})
                 self.assertEqual(code, 200)
-                self.assertEqual(ref["live"]["pulled"], ["1 new push (commit 3)"])
+                self.assertEqual(ref["live"]["pulled"], ["1 new push (iteration 3)"])
                 self.assertEqual(len(ref["iterations"]), 3)
                 self.assertEqual(ref["iterations"][-1]["sha"], sha3)
                 self.assertIn("int w;", (out / "files" / "a.c").read_text(encoding="utf-8"))
