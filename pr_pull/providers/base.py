@@ -35,13 +35,16 @@ def pull_request(*, id, title, status, author, created, source, target,
     }
 
 
-def iteration(*, id, created="", description="", base_commit="", commit=""):
+def iteration(*, id, created="", description="", base_commit="", commit="", found="", missing=False):
+    """`found`: how a provider without a push list found this one; `missing`: its commit is gone."""
     return {
         "id": id,
         "created": created or "",
         "description": description or "",
         "base_commit": base_commit or "",
         "commit": commit or "",
+        "found": found,
+        "missing": missing,
     }
 
 
@@ -149,9 +152,9 @@ PROVIDER_META = {
         "label": "GitHub",
         "request": "PR",
         "request_full": "Pull request",
-        "iter": "commit",
-        "iters": "commits",
-        "iter_short": "Commit",
+        "iter": "iteration",
+        "iters": "iterations",
+        "iter_short": "Iter",
         "reviewers_label": "Reviews",
         "changes_label": "reviews",
         "open_status": "unresolved",

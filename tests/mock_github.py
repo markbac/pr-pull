@@ -63,14 +63,9 @@ PR_FILES = [
 
 COMPARE = {
     f"{SHA['base']}...{SHA['c2']}": {"merge_base_commit": {"sha": SHA["base"]}, "files": PR_FILES},
-    f"{SHA['base']}..{SHA['c1']}": {"merge_base_commit": {"sha": SHA["base"]}, "files": [
+    f"{SHA['base']}...{SHA['c1']}": {"merge_base_commit": {"sha": SHA["base"]}, "files": [
         {"filename": "a.c", "status": "modified", "patch": "@@ -1,1 +1,2 @@\n int x;\n+int y;\n"},
         {"filename": "n.py", "status": "added", "patch": "@@ -0,0 +1,1 @@\n+print(1)\n"},
-    ]},
-    f"{SHA['base']}..{SHA['c2']}": {"merge_base_commit": {"sha": SHA["base"]}, "files": PR_FILES},
-    f"{SHA['c1']}..{SHA['c2']}": {"merge_base_commit": {"sha": SHA["c1"]}, "files": [
-        {"filename": "a.c", "status": "modified", "patch": "@@ -1,2 +1,3 @@\n int x;\n int y;\n+int z;\n"},
-        {"filename": "n.py", "status": "modified", "patch": N_PATCH},
     ]},
 }
 
@@ -179,6 +174,8 @@ class MockGitHub:
         self.run_jobs = copy.deepcopy(RUN_JOBS)
         self.check_runs = copy.deepcopy(CHECK_RUNS)
         self.annotations = copy.deepcopy(ANNOTATIONS)
+        self.force_pushes = []  # HeadRefForcePushedEvent nodes
+        self.no_push_info = False  # no Actions and no GraphQL timeline access
         self.rate_limit = None  # optional (code, headers_dict) to simulate rate limiting
         self.runs_queries = []
         self.commits_requests = 0
@@ -278,8 +275,8 @@ class MockGitHub:
                 if ep == "pulls/5/files":
                     return self._paged_list(mock.pr_files, q, ep)
                 if ep.startswith("compare/"):
-                    spec = ep[len("compare/"):]
-                    data = mock.compare.get(spec)
+                    # Like GitHub, only BASE...HEAD exists: two dots are a 404.
+                    data = mock.compare.get(ep[len("compare/"):])
                     return self.reply(404) if data is None else self.reply(body=data)
                 if ep.startswith("contents/"):
                     rel = unquote(ep[len("contents/"):])
@@ -293,11 +290,16 @@ class MockGitHub:
                 if ep == "actions/runs":
                     head_sha = q.get("head_sha", [None])[0]
                     event = q.get("event", [None])[0]
-                    mock.runs_queries.append({"head_sha": head_sha, "event": event})
+                    branch = q.get("branch", [None])[0]
+                    if branch is None:
+                        mock.runs_queries.append({"head_sha": head_sha, "event": event})
+                    elif mock.no_push_info:
+                        return self.reply(403, {"message": "Resource not accessible"})
                     runs = [
                         r for r in mock.workflow_runs
                         if (head_sha is None or r.get("head_sha") == head_sha)
                         and (event is None or r.get("event") == event)
+                        and (branch is None or r.get("head_branch") == branch)
                     ]
                     return self.reply(body={"workflow_runs": runs})
                 m = re.match(r"actions/runs/(\d+)/jobs$", ep)
@@ -353,6 +355,11 @@ class MockGitHub:
                     q = body.get("query") or ""
                     v = body.get("variables") or {}
                     mock.gql_log.append((q, v))
+                    if "HEAD_REF_FORCE_PUSHED_EVENT" in q:
+                        if mock.no_push_info:
+                            return self.reply(body={"errors": [{"message": "not allowed"}]})
+                        return self.reply(body={"data": {"repository": {"pullRequest": {"timelineItems": {
+                            "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": mock.force_pushes}}}}})
                     if "reviewThreads(" in q:
                         nodes = [
                             {"id": f"PRRT_{root_id}", "isResolved": is_res, "isOutdated": False,

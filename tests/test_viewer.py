@@ -101,7 +101,7 @@ class ProviderWordingAndStatuses(unittest.TestCase):
         for name, expected_req, expected_iter, expected_statuses in (
             ("ado", "PR", "iteration", 6),
             ("gitlab", "MR", "version", 2),
-            ("github", "PR", "commit", 2),
+            ("github", "PR", "iteration", 2),
         ):
             pr, iters, files, history, threads = _sample_bundle(name)
             data = viewer.build_data(pr, iters, files, history, threads, "org/repo", provider=name)
@@ -182,14 +182,14 @@ class ProviderWordingAndStatuses(unittest.TestCase):
                 self.assertIn("| Unresolved |", out["summary"])
                 self.assertNotIn("iteration", out["summary"].lower())
             else:
-                self.assertEqual(out["it1"], "Commit 1")
+                self.assertEqual(out["it1"], "Iteration 1")
                 self.assertEqual(out["statuses"], [["", "No status change"], ["resolved", "Resolved"], ["unresolved", "Unresolved"]])
                 self.assertEqual(out["commitUrl"], "https://example.test/org/repo/commit/deadbeef")
                 self.assertEqual(out["historyUrl"], "https://example.test/org/repo/commits/main/src/a.c")
                 self.assertIn("# Review summary: PR 42", out["summary"])
-                self.assertIn("- Commits: 1 (reviewing up to commit 1)", out["summary"])
+                self.assertIn("- Iterations: 1 (reviewing up to iteration 1)", out["summary"])
                 self.assertIn("| Unresolved |", out["summary"])
-                self.assertNotIn("iteration", out["summary"].lower())
+                self.assertNotIn("Commits:", out["summary"])
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_analysis_category_and_suggestion_prefill(self):
@@ -409,7 +409,7 @@ class ReportWording(unittest.TestCase):
         for name, heading, rev_hdr, it_hdr, it_word in (
             ("ado", "# Pull request 42:", "## Reviewers", "## Iterations", "iteration 1"),
             ("gitlab", "# Merge request 42:", "## Approvals", "## Versions", "version 1"),
-            ("github", "# Pull request 42:", "## Reviews", "## Commits", "commit 1"),
+            ("github", "# Pull request 42:", "## Reviews", "## Iterations", "iteration 1"),
         ):
             pr, iters, files, _history, threads = _sample_bundle(name)
             analysis = {
@@ -435,7 +435,7 @@ class ReportWording(unittest.TestCase):
                     "status": status, "baseline": True, **kw}
         md = self._findings_md([f("new"), f("new"), f("worsened"), f("unchanged"), f("new", it=1),
                                 f("new", baseline=False)], [f("resolved"), f("resolved", it=1)])
-        self.assertIn("Compared with the baseline (commit 2): 2 new, 1 worsened, 1 resolved.", md)
+        self.assertIn("Compared with the baseline (iteration 2): 2 new, 1 worsened, 1 resolved.", md)
         self.assertIn("6 findings, 6 in files changed", md)  # resolved ones are not findings any more
 
     def test_summary_without_baseline_states_is_unchanged(self):

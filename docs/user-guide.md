@@ -442,11 +442,27 @@ python pr_pull.py --install-tools    # installs lizard, flawfinder and ruff (--u
 
 | Feature | Azure DevOps Server | GitLab (`gitlab.com`) | GitHub (`github.com`) |
 | --- | --- | --- | --- |
-| Viewer wording | PR · Iteration · Reviewers | MR · Version · Approvals | PR · Commit · Reviews |
+| Viewer wording | PR · Iteration · Reviewers | MR · Version · Approvals | PR · Iteration · Reviews |
 | Thread statuses | 6 (`active`, `fixed`, `wontFix`, `closed`, `byDesign`, `pending`) | 2 (`resolved`, `unresolved`); plain notes are `comment` | 2 (`resolved`, `unresolved`); issue comments are `comment` |
-| Force-push behaviour | Preserves iteration history | Preserves MR diff versions | Replaces commit list; drafts on dropped commits are refused with a clear error |
+| Force-push behaviour | Preserves iteration history | Preserves MR diff versions | Keeps the replaced pushes while GitHub still has their commits; drafts on them are refused with a clear error |
 | Comments outside diff | Supported via line number | Maps context/added lines from diff or local fallback | Falls back to a file-level comment prefixed with `Line N:` |
 | Separate write token | Optional (`ADO_PAT_WRITE` / `--set-write-pat`) | Same token as for reading; posting always asks for confirmation | Same token as for reading; posting always asks for confirmation |
+
+### GitHub iterations
+
+GitHub does not record pushes to a pull request, so `pr_pull` works them out. The Overview's **Found by** column and `summary.md` show how each iteration was found:
+
+- **force-push:** a force-push event, which names the head before and after it.
+- **CI run:** the head of a workflow run started by the `pull_request` event.
+- **commit:** no push is known, so the commit is listed on its own.
+
+Limits:
+
+- A push without a `pull_request` run (workflow skipped, path filters, merge conflicts, or CI other than Actions) is joined to the next known push. After the last known push, its commits are listed one by one.
+- Deleted workflow runs no longer count.
+- Reading workflow runs needs a token with Actions read access. Without it only force-push events are used.
+- GitHub deletes replaced commits in time. Such an iteration shows as "no longer available", and the next one is compared with the last one that is.
+- After a force-push, only files that the pull request changes before or after it are compared, so a rebase does not add the target branch's other files.
 
 ## 8. Snapshot folder layout
 

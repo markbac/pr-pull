@@ -33,9 +33,11 @@ function overview(m){
  if(cf.length)m.append(el('h3',{},'Complexity (approximate)'),el('p',{class:'mut'},'Cyclomatic complexity estimated from decision points. In brackets is the value in the original, if the function already existed.'),
   tbl(['File','Functions','Longest','Max complexity','Most complex functions'],cf.sort((x,y)=>cx[y].maxCc-cx[x].maxCc).map(f=>el('tr',{},el('td',{},f),el('td',{},cx[f].functions+(cx[f].was!==cx[f].functions?' (was '+cx[f].was+')':'')),el('td',{},cx[f].maxLen+' lines'),el('td',{},String(cx[f].maxCc)),
    el('td',{},cx[f].top.map(t=>t.name+' '+t.cc+(t.was!=null&&t.was!==t.cc?' ('+t.was+')':'')).join(', '))))));
+ const how=D.iterations.some(i=>i.found);
  m.append(el('h3',{},cap(prov().iters)),
-  el('table',{class:'it'},el('tr',{},['#','Date','Commit','Description'].map(h=>el('th',{},h))),
-   D.iterations.map(i=>el('tr',{},el('td',{},String(i.id)),el('td',{},i.date),el('td',{},i.commit),el('td',{},i.desc)))));
+  el('table',{class:'it'},el('tr',{},['#','Date','Commit','Description',...(how?['Found by']:[])].map(h=>el('th',{},h))),
+   D.iterations.map(i=>el('tr',{},el('td',{},String(i.id)),el('td',{},i.date),el('td',{},i.commit),el('td',{},i.desc+(i.missing?' (no longer available on GitHub)':'')),how?el('td',{},i.found):null))),
+  ...(how?[el('p',{class:'mut'},'GitHub does not list pushes. "force-push" and "CI run" mark a pushed head; "commit" means no push information was found, so the commit is listed on its own.')]:[]));
  const g=D.threads.filter(t=>t.path==='(general)');
  m.append(el('h3',{},'General comments ('+g.length+')'),g.map(t=>commentBlock(t,false)),
   drafts.filter(d=>d.kind==='new'&&!d.path).map(d=>draftView(d,false)),
